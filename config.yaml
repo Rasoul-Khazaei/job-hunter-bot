@@ -1,0 +1,127 @@
+# =====================================================================
+#  Job Hunter Bot — settings
+#  Tuned for: Rasoul Khazaei — M.Sc. Environmental & Land Eng. (PoliTo × RWTH),
+#  B.Sc. Civil Eng., ~4 yrs construction/energy project technical office,
+#  LCA/EPD/GHG/CSRD, HSE (D.Lgs. 81/2008), remediation & groundwater.
+#  Edit freely — every change is picked up on the next daily run.
+# =====================================================================
+
+# Time zone for the report date
+timezone: Europe/Rome
+
+# Only jobs posted in the last N hours (26 = one daily run + a safety margin)
+hours_old: 26
+
+# Max single job messages per day. If there are more, ALL of today's jobs
+# are also sent as one CSV file (opens in Excel / Google Sheets).
+max_messages: 40
+
+# Send a short report even on days with no new jobs
+send_empty_report: true
+
+# Forget sent jobs after this many days (keeps data/seen.json small)
+seen_keep_days: 60
+
+# Shown first in the daily list (after internships)
+priority_countries: [italy, germany]
+
+# Posting language filter (detected from the job description).
+# en=English it=Italian de=German fr=French nl=Dutch es=Spanish pt=Portuguese
+# pl=Polish nordic=Swedish/Danish/Norwegian  unknown=could not detect (e.g. LinkedIn)
+# Jobs written in any other language are skipped. Add "de" here if you want German postings.
+allowed_posting_languages: [en, it, unknown]
+
+# PhD positions are kept and tagged 📚 (set false to drop them)
+include_phd: true
+
+sites:
+  indeed:
+    enabled: true
+    results_per_query: 40
+    delay_seconds: 1.5
+  linkedin:
+    enabled: true
+    results_per_query: 40
+    delay_seconds: 25        # LinkedIn blocks fast scrapers — keep this high
+    fetch_description: false # true = posting-language check for LinkedIn too, but many more requests
+    locations: ["European Union", "United Kingdom", "Switzerland"]
+
+# Indeed has one site per country
+indeed_countries:
+  - italy
+  - germany
+  - netherlands
+  - belgium
+  - france
+  - spain
+  - portugal
+  - austria
+  - switzerland
+  - uk
+  - ireland
+  - denmark
+  - sweden
+  - norway
+  - finland
+  - luxembourg
+  - poland
+  - czech republic
+  - hungary
+  - greece
+  - romania
+
+# Search queries — run on every Indeed country and every LinkedIn location.
+# Boolean syntax (OR, quotes, parentheses) works on both sites.
+queries:
+  - '"life cycle assessment" OR LCA OR EPD OR "carbon footprint" OR "embodied carbon"'
+  - 'sustainability OR ESG OR CSRD OR decarbonisation OR "circular economy"'
+  - '"environmental engineer" OR "environmental consultant" OR "environmental specialist" OR "environmental scientist"'
+  - '"civil engineer" OR "site engineer" OR "structural engineer" OR "construction engineer"'
+  - 'HSE OR EHS OR QHSE OR HSEQ OR "health and safety"'
+  - '"environmental remediation" OR "soil remediation" OR "remediation engineer" OR groundwater OR hydrogeologist OR hydrogeology OR "contaminated land"'
+  - '(internship OR intern OR trainee OR "working student" OR graduate) (sustainability OR environmental OR LCA OR ESG OR HSE OR civil OR groundwater)'
+
+# Extra local-language queries for specific Indeed countries
+extra_queries:
+  italy:
+    - 'ambientale OR sostenibilità OR bonifiche OR "ingegnere civile" OR "tecnico HSE" OR RSPP'
+    - '(tirocinio OR stage OR tirocinante) (ambientale OR sostenibilità OR HSE OR LCA OR edile OR civile)'
+
+# Categories — a job is kept only if its TITLE matches one of these keywords.
+# Order matters: the first matching category wins.
+# Keywords match the start of a word ("sustainab" matches "sustainability").
+categories:
+  remediation:
+    label: "💧 رمدیشن و آب زیرزمینی"
+    title_keywords: [remediation, groundwater, hydrogeolog, hydrolog, contaminat, "contaminated land",
+                     soil, bonific, grundwasser, altlast, geo-environment, geoenvironment, "water resources", hydraulic]
+  lca:
+    label: "🌱 LCA و پایداری"
+    title_keywords: [lca, "life cycle assess", "life-cycle assess", "lifecycle assess", "life cycle analys",
+                     epd, "carbon footprint", "carbon account", "carbon manag", "carbon analyst", "carbon consult",
+                     "carbon specialist", "carbon report", "low carbon", "low-carbon", "embodied carbon",
+                     ghg, co2, emission, sustainab, esg, csrd, climate, decarboni, circular, "net zero", "net-zero",
+                     "energy transition", nachhaltig, sostenib, durabilit, duurzaam]
+  hse:
+    label: "🦺 HSE"
+    title_keywords: [hse, ehs, qhse, hseq, "health and safety", "health & safety", "health, safety",
+                     "safety engineer", "safety officer", "safety manager", "safety specialist", "safety advisor",
+                     "safety coordinator", "safety supervisor", "safety technician", "safety consult",
+                     "process safety", "fire safety", "site safety", "construction safety", "occupational safety",
+                     sicurezza, arbeitssicherheit, rspp, aspp, "sécurité"]
+  environmental:
+    label: "🌍 مهندسی محیط زیست"
+    title_keywords: [environment, environnement, umwelt, ambient, milieu, ecolog, "waste management", wastewater,
+                     "water treatment", "air quality", permitting]
+  civil:
+    label: "🏗 مهندسی عمران"
+    title_keywords: [civil, "structural engineer", "site engineer", construction, bauingenieur, bauleit, edil,
+                     cantiere, "génie civil", "genie civil", geotechn, "ufficio tecnico", "technical office"]
+
+# Titles containing any of these whole words are skipped
+exclude_title_keywords: [senior, sr, "sr.", lead, principal, head, director, chief, vp, "vice president", partner,
+                         postdoc, postdoctoral, "post-doc", professor, lecturer,
+                         "functional safety", "food safety", "drug safety", "patient safety", pharmacovigilance,
+                         software, developer, sales, "account manager", aml, kyc, "financial crime", cyber,
+                         informatica, vulnerability, finance, docenti, docente, teacher, insegnante,
+                         pulizie, pulizia, cleaning, cleaner, "critical environment"]
