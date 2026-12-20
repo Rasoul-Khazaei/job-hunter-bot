@@ -5,7 +5,8 @@
 
 channel:
   name: Engineering Jobs
-  id: "-1005863089824"       # t.me/Engineering_Jobs9
+  id: "-1005863089824"
+  username: Engineering_Jobs9  # public link t.me/Engineering_Jobs9 (used for "jump to field" links)
   posts_per_run: 0           # 0 = no limit: every queued job is posted at each slot
   post_interval_seconds: 3.2 # pause between posts (Telegram allows ~20 posts/minute in a channel)
   queue_max_days: 3          # jobs waiting longer than this are dropped (they get stale)

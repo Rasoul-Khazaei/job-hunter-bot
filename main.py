@@ -648,6 +648,10 @@ class Telegram:
         time.sleep(self.interval)
         return res
 
+    def unpin(self, message_id: int):
+        if not self.dry_run and message_id:
+            self._call("unpinChatMessage", {"chat_id": self.chat_id, "message_id": message_id})
+
     def pin(self, message_id: int):
         if not self.dry_run:
             self._call("pinChatMessage", {"chat_id": self.chat_id, "message_id": message_id,
@@ -704,9 +708,12 @@ def format_post(job: Job, fields: dict) -> tuple[str, list[tuple[str, str]]]:
         blocks.append(f"📅 Posted: {nice_date(job.date_posted)}")
     blocks.append(f'🔗 <a href="{html.escape(apply_url, quote=True)}"><b>APPLY HERE</b></a>')
 
-    tags = [f"#{f.get('hashtag', job.category)}", f"#{k_tag}"]
+    tags = [f"#{f.get('hashtag', job.category)}"]
     if job.country in COUNTRIES:
         tags.append(f"#{COUNTRIES[job.country][2]}")
+    tags.append(f"#{k_tag}")
+    if job.lang in ("en", "it", "de", "fr", "es", "nl"):
+        tags.append(f"#{LANG_NAME[job.lang]}")
     if job.is_remote:
         tags.append("#Remote")
     blocks.append(" ".join(tags) + "\n" + DIVIDER)
@@ -751,26 +758,86 @@ def format_intro(cfg: dict) -> str:
 
 
 # ------------------------------------------------------------------ queue logic
-def pick_batch(queue: list[dict], n: int, field_order: list[str], priority: list[str]) -> list[dict]:
-    """Take up to n jobs: internships first, priority countries first, newest first,
-    and mix the fields so the channel isn't 20 software posts in a row."""
+def field_order(cfg: dict) -> list[str]:
+    fields = cfg.get("fields") or {}
+    order = [k for k in ((cfg.get("channel") or {}).get("intro_order") or []) if k in fields]
+    order += [k for k in fields if k not in order]
+    return order + ["general"]
+
+
+def field_info(cfg: dict, key: str) -> dict:
+    return GENERAL_INFO if key == "general" else (cfg.get("fields") or {}).get(key, {})
+
+
+def group_batch(queue: list[dict], n: int, order: list[str], priority: list[str]) -> list[tuple[str, list[dict]]]:
+    """Group queued jobs by field (in channel order). Inside a field: priority countries first,
+    then internships, jobs, PhD; newest first. At most n jobs in total."""
     kind_order = {"internship": 0, "job": 1, "phd": 2}
     prio = {c: i for i, c in enumerate(priority)}
 
     def key(q):
-        return (kind_order.get(q.get("kind"), 9), prio.get(q.get("country"), len(prio)),
+        return (prio.get(q.get("country"), len(prio)), q.get("country") or "zz", kind_order.get(q.get("kind"), 9),
                 "".join(chr(255 - ord(c)) for c in (q.get("date_posted") or "0000-00-00")))
 
-    buckets: dict[str, list[dict]] = {}
-    for q in sorted(queue, key=key):
-        buckets.setdefault(q.get("category", ""), []).append(q)
-    order = [f for f in field_order if f in buckets] + [f for f in buckets if f not in field_order]
-    batch: list[dict] = []
-    while len(batch) < n and any(buckets.get(f) for f in order):
-        for f in order:
-            if buckets.get(f) and len(batch) < n:
-                batch.append(buckets[f].pop(0))
-    return batch
+    groups: dict[str, list[dict]] = {}
+    for q in queue:
+        groups.setdefault(q.get("category", ""), []).append(q)
+    out, total = [], 0
+    for f in order + [f for f in groups if f not in order]:
+        jobs = sorted(groups.get(f, []), key=key)[: max(0, n - total)]
+        if jobs:
+            out.append((f, jobs))
+            total += len(jobs)
+    return out
+
+
+def message_link(cfg: dict, message_id: int) -> str:
+    ch = cfg.get("channel") or {}
+    if ch.get("username"):
+        return f"https://t.me/{ch['username']}/{message_id}"
+    cid = str(ch.get("id", "")).replace("-100", "", 1)
+    return f"https://t.me/c/{cid}/{message_id}"
+
+
+def format_section(info: dict, count: int) -> str:
+    bar = info.get("emoji", "🔧") * 8
+    noun = "job" if count == 1 else "jobs"
+    return (f"{bar}\n<b>{e(info.get('label', '').upper())}</b>\n{count} new {noun} below 👇   "
+            f"#{info.get('hashtag', '')}\n{bar}")
+
+
+def format_index(cfg: dict, groups: list[tuple[str, list[dict]]], links: dict[str, int], when: str,
+                 next_slot: str) -> str:
+    total = sum(len(j) for _, j in groups)
+    lines = [f"📋 <b>NEW JOBS — {e(when)}</b>", f"{total} new jobs in this update. Tap a field to jump to it 👇", ""]
+    for f, jobs in groups:
+        info = field_info(cfg, f)
+        label = e(info.get("label", f))
+        if f in links:
+            label = f'<a href="{html.escape(message_link(cfg, links[f]), quote=True)}">{label}</a>'
+        lines.append(f"{info.get('emoji', '🔧')} {label} — {len(jobs)}   #{info.get('hashtag', '')}")
+    by_country: dict[str, int] = {}
+    by_kind: dict[str, int] = {}
+    for _, jobs in groups:
+        for q in jobs:
+            by_country[q.get("country") or ""] = by_country.get(q.get("country") or "", 0) + 1
+            by_kind[q.get("kind", "job")] = by_kind.get(q.get("kind", "job"), 0) + 1
+    countries = [(c, n) for c, n in sorted(by_country.items(), key=lambda kv: -kv[1]) if c in COUNTRIES]
+    if countries:
+        lines += ["", "🌍 <b>By country</b>",
+                  "   ".join(f"{COUNTRIES[c][1]} #{COUNTRIES[c][2]} {n}" for c, n in countries)]
+    kinds = [f"{KIND[k][0]} #{KIND[k][2]} {by_kind[k]}" for k in ("internship", "job", "phd") if by_kind.get(k)]
+    if kinds:
+        lines += ["", "   ".join(kinds)]
+    lines += ["", DIVIDER, f"🔔 Next update: {next_slot} (Italy time)"]
+    return "\n".join(lines)
+
+
+def next_slot_label(cfg: dict, tz: ZoneInfo) -> str:
+    slots = sorted((cfg.get("schedule") or {}).get("slots") or ["00:00", "06:00", "15:00", "21:00"])
+    now = datetime.now(tz).strftime("%H:%M")
+    later = [x for x in slots if x > now]
+    return later[0] if later else slots[0]
 
 
 def collect(rows, clf: Classifier, store: Store, today: str) -> tuple[list[Job], dict[str, int]]:
@@ -925,19 +992,34 @@ def main() -> int:
         if not can_post:
             log.warning("No channel set yet (channel.id in config.yaml) — jobs are kept in the queue")
         else:
-            batch = pick_batch(store.queue, n, list(fields.keys()),
-                               [c.lower() for c in cfg.get("priority_countries", [])])
-            picked = {id(q) for q in batch}
-            for q in batch:
-                job = Job(**{k: q.get(k, "") if k not in ("is_remote", "junior") else bool(q.get(k))
-                             for k in Job.__dataclass_fields__})
-                text, buttons = format_post(job, fields)
-                res = tg.send(text, buttons)
-                if res and res.get("ok"):
-                    posted += 1
-                    store.mark_posted(job, today)
-                else:  # keep it for the next run
-                    picked.discard(id(q))
+            groups = group_batch(store.queue, n, field_order(cfg),
+                                 [c.lower() for c in cfg.get("priority_countries", [])])
+            picked = {id(q) for _, jobs in groups for q in jobs}
+            links: dict[str, int] = {}
+            for f, jobs in groups:
+                head = tg.send(format_section(field_info(cfg, f), len(jobs)))
+                if head and head.get("ok"):
+                    links[f] = head["result"]["message_id"]
+                for q in jobs:
+                    job = Job(**{k: q.get(k, "") if k not in ("is_remote", "junior") else bool(q.get(k))
+                                 for k in Job.__dataclass_fields__})
+                    text, buttons = format_post(job, fields)
+                    res = tg.send(text, buttons)
+                    if res and res.get("ok"):
+                        posted += 1
+                        store.mark_posted(job, today)
+                    else:  # keep it for the next run
+                        picked.discard(id(q))
+            if groups:
+                when = (datetime.strptime(slot_id[:16], "%Y-%m-%dT%H:%M") if slot_id
+                        else datetime.now(tz)).strftime("%d %b %Y · %H:%M")
+                res = tg.send(format_index(cfg, groups, links, when, next_slot_label(cfg, tz)))
+                if res and res.get("ok") and not args.dry_run:
+                    state = _load_json(STATE_PATH, {})
+                    tg.unpin(state.get("last_index_id"))
+                    tg.pin(res["result"]["message_id"])
+                    state["last_index_id"] = res["result"]["message_id"]
+                    STATE_PATH.write_text(json.dumps(state, indent=1), encoding="utf-8")
             store.queue = [q for q in store.queue if id(q) not in picked]
     finally:
         if not args.dry_run:
