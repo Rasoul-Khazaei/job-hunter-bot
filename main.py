@@ -322,6 +322,14 @@ class Scraper:
         self.errors: dict[str, int] = {"indeed": 0, "linkedin": 0}
         self.calls: dict[str, int] = {"indeed": 0, "linkedin": 0}
         self.linkedin_blocked = False
+        self.deadline = time.time() + 60 * float(cfg.get("max_search_minutes", 12))
+
+    def out_of_time(self) -> bool:
+        return time.time() > self.deadline
+
+    def snapshot(self) -> list[tuple[dict, str, str]]:
+        with self.lock:
+            return list(self.rows)
 
     def _scrape(self, **kwargs):
         from jobspy import scrape_jobs  # imported lazily so --test-telegram works without it
@@ -348,6 +356,9 @@ class Scraper:
         extra = self.cfg.get("extra_queries") or {}
         for country in countries:
             for q in list(self.cfg["queries"]) + list(extra.get(country, [])):
+                if self.out_of_time():
+                    log.warning("indeed: time budget used up — stopping")
+                    return
                 self.calls["indeed"] += 1
                 df, err = self._scrape(site_name=["indeed"], search_term=q, country_indeed=country,
                                        results_wanted=scfg.get("results_per_query", 40), hours_old=self.hours)
@@ -361,45 +372,50 @@ class Scraper:
 
     def run_linkedin(self):
         scfg = self.cfg["sites"]["linkedin"]
-        base_delay = scfg.get("delay_seconds", 25)
-        blocked_in_a_row = 0
+        base_delay = scfg.get("delay_seconds", 15)
+        max_blocks = int(scfg.get("max_blocks", 2))
+        blocks = 0
         for loc in scfg.get("locations", ["European Union"]):
             for q in self.cfg["queries"]:
-                if blocked_in_a_row >= 3:
+                if self.out_of_time():
+                    log.warning("linkedin: time budget used up — stopping")
+                    return
+                if blocks >= max_blocks:
                     self.linkedin_blocked = True
-                    log.warning("linkedin: blocked 3 times in a row — stopping LinkedIn for today")
+                    log.warning("linkedin: blocked %d times — stopping LinkedIn for today", blocks)
                     return
                 kwargs = dict(site_name=["linkedin"], search_term=q, location=loc,
                               results_wanted=scfg.get("results_per_query", 40), hours_old=self.hours,
                               fetch_description=bool(scfg.get("fetch_description", False)))
                 self.calls["linkedin"] += 1
                 df, err = self._scrape(**kwargs)
-                for wait in (90, 180):  # back off and retry when LinkedIn rate-limits us
-                    if not (err and "429" in err):
-                        break
+                if err and "429" in err and not self.out_of_time():
                     self._add(df, "linkedin", "")  # keep whatever came before the block
-                    log.warning("linkedin 429 — waiting %d s and retrying", wait)
-                    time.sleep(wait)
+                    log.warning("linkedin 429 — waiting 60 s and retrying once")
+                    time.sleep(60)
                     df, err = self._scrape(**kwargs)
                 n = self._add(df, "linkedin", "")
                 if err:
                     self.errors["linkedin"] += 1
-                    blocked_in_a_row = blocked_in_a_row + 1 if "429" in err else 0
+                    blocks += 1 if "429" in err else 0
                     log.warning("linkedin %-14s | %s | %s", loc, q[:45], err[:160])
                 else:
-                    blocked_in_a_row = 0
                     log.info("linkedin %-14s | %3d | %s", loc, n, q[:60])
-                time.sleep(base_delay + random.uniform(0, 10))
+                time.sleep(base_delay + random.uniform(0, 5))
 
     def run(self, sites: list[str], countries: list[str]):
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            futures = []
-            if "indeed" in sites and self.cfg["sites"]["indeed"].get("enabled", True):
-                futures.append(ex.submit(self.run_indeed, countries))
-            if "linkedin" in sites and self.cfg["sites"]["linkedin"].get("enabled", True):
-                futures.append(ex.submit(self.run_linkedin))
-            for f in futures:
-                f.result()
+        ex = ThreadPoolExecutor(max_workers=2)
+        futures = []
+        if "indeed" in sites and self.cfg["sites"]["indeed"].get("enabled", True):
+            futures.append(ex.submit(self.run_indeed, countries))
+        if "linkedin" in sites and self.cfg["sites"]["linkedin"].get("enabled", True):
+            futures.append(ex.submit(self.run_linkedin))
+        for f in futures:
+            try:
+                f.result(timeout=max(5, self.deadline - time.time()) + 90)
+            except Exception as e:  # a hung or crashed search must never block the daily report
+                log.warning("search thread stopped waiting: %s", type(e).__name__)
+        ex.shutdown(wait=False, cancel_futures=True)
         # LinkedIn returned nothing at all and had errors -> treat as blocked
         if self.calls["linkedin"] and self.errors["linkedin"] >= self.calls["linkedin"]:
             self.linkedin_blocked = True
@@ -627,7 +643,7 @@ def main() -> int:
     drops: dict[str, int] = {}
     kept: list[Job] = []
     batch_keys: set[str] = set()
-    for row, site, hint in scraper.rows:
+    for row, site, hint in scraper.snapshot():
         job = row_to_job(row, site, hint)
         if job is None:
             drops["broken"] = drops.get("broken", 0) + 1
@@ -682,4 +698,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)  # exit now even if a stuck network request is still hanging in a thread

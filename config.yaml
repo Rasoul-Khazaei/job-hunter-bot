@@ -9,6 +9,9 @@
 # Time zone for the report date
 timezone: Europe/Rome
 
+# Hard limit for the whole search; whatever was found by then is sent
+max_search_minutes: 12
+
 # Only jobs posted in the last N hours (26 = one daily run + a safety margin)
 hours_old: 26
 
@@ -42,7 +45,8 @@ sites:
   linkedin:
     enabled: true
     results_per_query: 40
-    delay_seconds: 25        # LinkedIn blocks fast scrapers — keep this high
+    delay_seconds: 15        # pause between LinkedIn searches
+    max_blocks: 2            # stop LinkedIn for the day after this many rate-limit blocks
     fetch_description: false # true = posting-language check for LinkedIn too, but many more requests
     locations: ["European Union", "United Kingdom", "Switzerland"]
 
