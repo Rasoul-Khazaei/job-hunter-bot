@@ -196,6 +196,34 @@ def norm_key(*parts: str) -> str:
     return "|".join(re.sub(r"[^\w]+", "", p.lower()) for p in parts)
 
 
+DEADLINE_RE = re.compile(
+    r"(?:application deadline|deadline for applications?|deadline|apply by|apply before|applications? close[sd]?(?: on)?|"
+    r"closing date|candidature entro|scadenza(?: candidature| per candidarsi)?|entro e non oltre il|entro il|"
+    r"bewerbungsfrist|bewerbungsschluss|date limite)\s*[:\-–]?\s*(?:is\s+|on\s+|the\s+|il\s+|:\s*)?"
+    r"(\d{1,2}(?:st|nd|rd|th)?[\s./-]+(?:\d{1,2}|[A-Za-zÀ-ÿ]{3,})[\s./-]+\d{2,4}"
+    r"|[A-Za-z]{3,}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}-\d{2}-\d{2})",
+    re.I,
+)
+
+
+def find_deadline(text: str) -> str:
+    m = DEADLINE_RE.search(text or "")
+    return re.sub(r"\s+", " ", m.group(1)).strip(" .") if m else ""
+
+
+def summarize(md: str, limit: int = 450) -> str:
+    """Plain-text excerpt of a (markdown) job description."""
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", md or "")
+    t = t.replace("\\-", "-").replace("\\", "")
+    t = re.sub(r"[*_`#>|]+", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    if len(t) <= limit:
+        return t
+    cut = t[:limit]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    return (cut[: end + 1] if end > limit * 0.5 else cut.rsplit(" ", 1)[0]) + " …"
+
+
 # ------------------------------------------------------------------ job model
 @dataclass
 class Job:
@@ -216,6 +244,8 @@ class Job:
     junior: bool = False
     lang: str = "unknown"
     queued: str = ""
+    summary: str = ""
+    deadline: str = ""
 
     @property
     def tc_key(self) -> str:
@@ -678,45 +708,41 @@ def nice_date(iso: str) -> str:
 
 
 def format_post(job: Job, fields: dict) -> tuple[str, list[tuple[str, str]]]:
-    f = fields.get(job.category, {})
-    if job.category == "general":
-        f = GENERAL_INFO
-    k_emoji, k_label, k_tag = KIND[job.kind]
-    if job.kind == "job" and job.junior:
-        k_label += " · Junior"
+    f = GENERAL_INFO if job.category == "general" else fields.get(job.category, {})
     loc = job.location
+    flag = ""
     if job.country in COUNTRIES:
         name, flag, _, _ = COUNTRIES[job.country]
         if name.lower() not in loc.lower() and not (job.country == "uk" and "uk" in loc.lower()):
             loc = f"{loc}, {name}" if loc else name
-        loc = f"{loc} {flag}"
     apply_url = job.url_direct if job.url_direct.startswith("http") else job.url
 
-    blocks = [
-        f"{f.get('emoji', '🔧')} <b>{e(f.get('label', job.category).upper())}</b>\n{k_emoji} {k_label}",
-        f"📌 <b>{e(job.title)}</b>",
-        f"🏢 {e(job.company)}",
-        f"📍 {e(loc) or '—'}",
-    ]
-    if job.lang != "unknown":
-        blocks.append(f"🗣 Language: {LANG_NAME.get(job.lang, job.lang)}")
-    if job.salary:
-        blocks.append(f"💶 Salary: {e(job.salary)}")
-    if job.is_remote:
-        blocks.append("🏠 Remote")
-    if job.date_posted:
-        blocks.append(f"📅 Posted: {nice_date(job.date_posted)}")
-    blocks.append(f'🔗 <a href="{html.escape(apply_url, quote=True)}"><b>APPLY HERE</b></a>')
-
-    tags = [f"#{f.get('hashtag', job.category)}"]
+    # line 1: field + country (+ internship / PhD) as tappable hashtags
+    head = [f"{f.get('emoji', '🔧')} #{f.get('hashtag', job.category)}"]
     if job.country in COUNTRIES:
-        tags.append(f"#{COUNTRIES[job.country][2]}")
-    tags.append(f"#{k_tag}")
-    if job.lang in ("en", "it", "de", "fr", "es", "nl"):
-        tags.append(f"#{LANG_NAME[job.lang]}")
+        head.append(f"{flag} #{COUNTRIES[job.country][2]}")
+    if job.kind in ("internship", "phd"):
+        head.append(f"{KIND[job.kind][0]} #{KIND[job.kind][2]}")
     if job.is_remote:
-        tags.append("#Remote")
-    blocks.append(" ".join(tags) + "\n" + DIVIDER)
+        head.append("🏠 #Remote")
+
+    who = [f"📍 {e(loc) or '—'}", f"💼 <b>{e(job.title)}</b>", f"🏢 {e(job.company)}"]
+    facts = []
+    if job.deadline:
+        facts.append(f"⏳ <b>Deadline:</b> {e(job.deadline)}")
+    if job.salary:
+        facts.append(f"💶 Salary: {e(job.salary)}")
+    if job.lang != "unknown":
+        facts.append(f"Language: {LANG_NAME.get(job.lang, job.lang)}")
+    if job.date_posted:
+        facts.append(f"📅 Posted: {nice_date(job.date_posted)}")
+
+    blocks = ["   ".join(head), "\n".join(who)]
+    if job.summary:
+        blocks.append(f"📝 <i>{e(job.summary)}</i>")
+    if facts:
+        blocks.append("\n".join(facts))
+    blocks.append(f'🔗 <a href="{html.escape(apply_url, quote=True)}"><b>APPLY HERE</b></a>\n{DIVIDER}')
 
     buttons = [("✅ Apply now", apply_url)]
     if apply_url != job.url and job.url.startswith("http"):
@@ -800,10 +826,9 @@ def message_link(cfg: dict, message_id: int) -> str:
 
 
 def format_section(info: dict, count: int) -> str:
-    bar = info.get("emoji", "🔧") * 8
+    em = info.get("emoji", "🔧")
     noun = "job" if count == 1 else "jobs"
-    return (f"{bar}\n<b>{e(info.get('label', '').upper())}</b>\n{count} new {noun} below 👇   "
-            f"#{info.get('hashtag', '')}\n{bar}")
+    return f"{em}{em}{em}  <b>{e(info.get('label', '').upper())}</b> · {count} new {noun} ⬇️  {em}{em}{em}"
 
 
 def format_index(cfg: dict, groups: list[tuple[str, list[dict]]], links: dict[str, int], when: str,
@@ -859,6 +884,8 @@ def collect(rows, clf: Classifier, store: Store, today: str) -> tuple[list[Job],
         if reason:
             drops[reason] = drops.get(reason, 0) + 1
             continue
+        job.summary = summarize(job.description)
+        job.deadline = find_deadline(job.description)
         new.append(job)
     return new, drops
 
