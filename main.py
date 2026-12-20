@@ -224,6 +224,104 @@ def summarize(md: str, limit: int = 450) -> str:
     return (cut[: end + 1] if end > limit * 0.5 else cut.rsplit(" ", 1)[0]) + " …"
 
 
+
+REQ_HEAD_RE = re.compile(
+    r"(requirement|qualification|what you (?:will )?(?:need|bring|have)|what we(?:'| a)re looking for|who you are|"
+    r"your profile|about you|you have|skills|must have|essential|we are looking for|profile|"
+    r"requisiti|profilo|cosa cerchiamo|competenze|cerchiamo|richiesto|richiesti|"
+    r"anforderungen|ihr profil|dein profil|qualifikation|was du mitbringst|was sie mitbringen|"
+    r"profil recherché|compétences|requisitos|perfil)", re.I)
+STOP_HEAD_RE = re.compile(
+    r"(what we offer|we offer|benefits|why join|about us|about the company|offriamo|cosa offriamo|si offre|"
+    r"offerta|wir bieten|unser angebot|nous offrons|responsibilit|your tasks|mansioni|attività|aufgaben|"
+    r"job description|descrizione|how to apply|location|sede|luogo|salary|retribuzione|contratto|contract)", re.I)
+BULLET_RE = re.compile(r"^\s*(?:[*\-•·▪●◦–]|\d+[.)])\s+")
+NEEDS_RE = re.compile(
+    r"(degree|bachelor|master|phd|laurea|diploma|experience|esperienza|erfahrung|knowledge|conoscenza|"
+    r"kenntnisse|english|inglese|italian|italiano|german|deutsch|french|years|anni|skills|proficien|"
+    r"licen[cs]e|patente|certif|autocad|revit|bim|python|sql|excel|matlab|solidworks|catia|sap|"
+    r"ability|capacità|availability|disponibilità|fluent|background|student|studente|enrolled)", re.I)
+FILLER_RE = re.compile(
+    r"^(?:you (?:have|hold|are|bring|will have)|you're|we (?:are looking for|seek)|candidates? (?:should|must) have|"
+    r"must have|should have|ideally,? you have|a|an|the|possesso di|possesso|ottima|buona|ottime|buone|"
+    r"comprovata|pregressa|strong|proven|excellent|good|solid|demonstrated|relevant|at least|"
+    r"is|has|can|are|have|typically|ideally|preferably)\s+", re.I)
+
+_TRAILING = {"of", "in", "and", "or", "with", "a", "an", "the", "to", "for", "on", "at", "as", "by", "from",
+             "di", "e", "o", "per", "con", "della", "del", "dei", "delle", "in", "nel", "nella", "il", "la",
+             "le", "un", "una", "und", "oder", "mit", "im", "der", "die", "das", "von", "zu", "et", "ou", "de",
+             "our", "your", "their", "its", "this", "that", "such", "including", "using", "e.g", "like", "both",
+             "all", "any", "more", "than", "who", "which", "is", "are", "be", "within", "into", "per"}
+SENT_NEED_RE = re.compile(r"(richiest|required|necessar|essential|must have|requisit|is a plus|obbligatori|"
+                          r"esperienza|experience|laurea|degree|diploma|patente|inglese|english)", re.I)
+
+
+def _clean(line):
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
+    t = t.replace("\\-", "-").replace("\\", "")
+    t = re.sub(r"[*_`#>|]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip(" -–:;.,")
+
+def _shorten(item, words=5):
+    t = _clean(BULLET_RE.sub("", item))
+    for _ in range(3):
+        t = FILLER_RE.sub("", t)
+    t = re.split(r"[;:(]|\s[–-]\s|, (?:and|e|preferably|preferibilmente|ideally)\b", t)[0].strip(" ,.")
+    w = t.split()[:words]
+    while w and w[-1].lower().strip(",.") in _TRAILING:
+        w.pop()
+    t = " ".join(w).strip(" ,.")
+    return t[:1].upper() + t[1:] if t else ""
+
+def requirements(md, max_items=4):
+    if not md:
+        return []
+    lines = [l for l in md.splitlines()]
+    items, in_req = [], False
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        is_bullet = bool(BULLET_RE.match(line))
+        plain = _clean(line)
+        if not is_bullet and len(plain) < 70 and REQ_HEAD_RE.search(plain) and not STOP_HEAD_RE.search(plain):
+            in_req = True
+            continue
+        if not is_bullet and len(plain) < 70 and STOP_HEAD_RE.search(plain):
+            if items: break
+            in_req = False
+            continue
+        if in_req and is_bullet:
+            s = _shorten(line)
+            if len(s.split()) >= 2:
+                items.append(s)
+            if len(items) >= max_items:
+                break
+    if not items:  # no requirements heading: take bullets that sound like requirements
+        for raw in lines:
+            line = raw.strip()
+            if BULLET_RE.match(line) and NEEDS_RE.search(line):
+                s = _shorten(line)
+                if len(s.split()) >= 2:
+                    items.append(s)
+            if len(items) >= max_items:
+                break
+    if not items:  # no bullets at all: short phrases from sentences that state a requirement
+        text = _clean(md)
+        for sent in re.split(r"(?<=[.!?])\s+", text):
+            if SENT_NEED_RE.search(sent) and len(sent) < 220:
+                s = _shorten(sent)
+                if len(s.split()) >= 2:
+                    items.append(s)
+            if len(items) >= 3:
+                break
+    out = []
+    for i in items:
+        if i.lower() not in (x.lower() for x in out):
+            out.append(i)
+    return out
+
+
 # ------------------------------------------------------------------ job model
 @dataclass
 class Job:
@@ -712,41 +810,45 @@ def format_post(job: Job, fields: dict) -> tuple[str, list[tuple[str, str]]]:
     loc = job.location
     flag = ""
     if job.country in COUNTRIES:
-        name, flag, _, _ = COUNTRIES[job.country]
-        if name.lower() not in loc.lower() and not (job.country == "uk" and "uk" in loc.lower()):
-            loc = f"{loc}, {name}" if loc else name
+        name, flag, _, aliases = COUNTRIES[job.country]
+        for n in [name] + aliases + (["UK"] if job.country == "uk" else []):  # country shown as a flag only
+            loc = re.sub(rf",?\s*\b{re.escape(n)}\b\s*$", "", loc, flags=re.I).strip(" ,")
     apply_url = job.url_direct if job.url_direct.startswith("http") else job.url
 
-    # line 1: field + country (+ internship / PhD) as tappable hashtags
-    head = [f"{f.get('emoji', '🔧')} #{f.get('hashtag', job.category)}"]
-    if job.country in COUNTRIES:
-        head.append(f"{flag} #{COUNTRIES[job.country][2]}")
+    title = f"{f.get('emoji', '🔧')} <b>{e(f.get('label', job.category).upper())}</b>"
     if job.kind in ("internship", "phd"):
-        head.append(f"{KIND[job.kind][0]} #{KIND[job.kind][2]}")
-    if job.is_remote:
-        head.append("🏠 #Remote")
+        title += f"  ·  {KIND[job.kind][0]} {KIND[job.kind][1]}"
+    who = [f"📍 {e(loc) or 'Remote'} {flag}".rstrip(), f"💼 <b>{e(job.title)}</b>", f"🏢 {e(job.company)}"]
 
-    who = [f"📍 {e(loc) or '—'}", f"💼 <b>{e(job.title)}</b>", f"🏢 {e(job.company)}"]
+    blocks = [title, "\n".join(who)]
+    reqs = [r for r in (job.summary or "").split("\n") if r.strip()]
+    if reqs:
+        blocks.append("✅ <b>Requirements</b>\n" + "\n".join(f"• {e(r)}" for r in reqs))
     facts = []
+    if job.date_posted:
+        facts.append(f"📅 Posted: {nice_date(job.date_posted)}")
     if job.deadline:
-        facts.append(f"⏳ <b>Deadline:</b> {e(job.deadline)}")
+        facts.append(f"⏳ Deadline: {e(job.deadline)}")
     if job.salary:
         facts.append(f"💶 Salary: {e(job.salary)}")
     if job.lang != "unknown":
         facts.append(f"Language: {LANG_NAME.get(job.lang, job.lang)}")
-    if job.date_posted:
-        facts.append(f"📅 Posted: {nice_date(job.date_posted)}")
-
-    blocks = ["   ".join(head), "\n".join(who)]
-    if job.summary:
-        blocks.append(f"📝 <i>{e(job.summary)}</i>")
+    if job.is_remote:
+        facts.append("🏠 Remote")
     if facts:
         blocks.append("\n".join(facts))
-    blocks.append(f'🔗 <a href="{html.escape(apply_url, quote=True)}"><b>APPLY HERE</b></a>\n{DIVIDER}')
+    blocks.append(f'🔗 <a href="{html.escape(apply_url, quote=True)}"><b>APPLY HERE</b></a>')
+
+    tags = [f"#{f.get('hashtag', job.category)}"]
+    if job.country in COUNTRIES:
+        tags.append(f"#{COUNTRIES[job.country][2]}")
+    if job.kind in ("internship", "phd"):
+        tags.append(f"#{KIND[job.kind][2]}")
+    blocks.append(" ".join(tags) + "\n" + DIVIDER)
 
     buttons = [("✅ Apply now", apply_url)]
     if apply_url != job.url and job.url.startswith("http"):
-        buttons.append((f"🔎 View on {SITE_NAME.get(job.site, job.site)}", job.url))
+        buttons.append(("🔎 View on Indeed", job.url))
     return "\n\n".join(blocks), buttons
 
 
@@ -881,7 +983,7 @@ def collect(rows, clf: Classifier, store: Store, today: str) -> tuple[list[Job],
         if reason:
             drops[reason] = drops.get(reason, 0) + 1
             continue
-        job.summary = summarize(job.description)
+        job.summary = "\n".join(requirements(job.description))
         job.deadline = find_deadline(job.description)
         new.append(job)
     return new, drops
