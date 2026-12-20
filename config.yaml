@@ -26,6 +26,11 @@ posted_keep_days: 60         # remember posted jobs this long so they never repe
 daily_limits:
   hse: 1
   sustainability: 1
+  general: 30
+
+# Max posts per slot (spreads a field over the day: 4 slots x 8 = ~30 general jobs a day)
+slot_limits:
+  general: 8
 
 # ---------------------------------------------------------------- search
 hours_old: 12                # only jobs posted in the last N hours (slots are at most 9 hours apart)
@@ -93,8 +98,9 @@ extra_queries:
 general_jobs:
   enabled: true
   countries: [italy]
-  locations: ["", "Torino"]  # "" = whole country; extra pass around Turin
-  distance_km: 40
+  locations: ["Torino", "Milano"]   # general jobs only in Turin and Milan
+  only_cities: [torino, turin, milano, milan]
+  distance_km: 15
   results_per_query: 60
   queries:
     - 'waiter OR waitress OR barista OR bartender OR "kitchen assistant" OR cook OR chef OR housekeeping'

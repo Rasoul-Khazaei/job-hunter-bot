@@ -4,5 +4,12 @@
   "2026-12-20T22:09-manual",
   "2026-12-21T00:00"
  ],
- "intro_id": 304
+ "intro_id": 304,
+ "last_index_id": 561,
+ "daily_counts": {
+  "2026-12-21": {
+   "hse": 1,
+   "sustainability": 1
+  }
+ }
 }

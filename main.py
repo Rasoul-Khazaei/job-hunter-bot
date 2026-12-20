@@ -413,6 +413,7 @@ class Classifier:
         self.allowed_langs = set(cfg.get("allowed_posting_languages") or [])
         g = cfg.get("general_jobs") or {}
         self.general_exclude = word_regex(g.get("exclude_title_keywords", []), prefix=False)
+        self.general_cities = [c.lower() for c in g.get("only_cities", [])]
 
     def classify(self, job: Job, raw_job_type: str = "", general: bool = False) -> str | None:
         """Fill category/kind/lang on the job. Returns a drop reason, or None if kept.
@@ -429,6 +430,8 @@ class Classifier:
                 return "excluded_title" if excluded else "no_field"
             if self.general_exclude and self.general_exclude.search(t):
                 return "excluded_title"
+            if self.general_cities and not any(c in job.location.lower() for c in self.general_cities):
+                return "general_outside_city"
             job.category = "general"
         if PHD_RE.search(t):
             job.kind = "phd"
@@ -927,7 +930,7 @@ def message_link(cfg: dict, message_id: int) -> str:
 def format_section(info: dict, count: int) -> str:
     em = info.get("emoji", "🔧")
     noun = "job" if count == 1 else "jobs"
-    return f"{em}{em}{em}  <b>{e(info.get('label', '').upper())}</b> · {count} new {noun} ⬇️  {em}{em}{em}"
+    return f"{em} <b>{e(info.get('label', '').upper())}</b> · {count} new {noun} ⬇️"
 
 
 def format_index(cfg: dict, groups: list[tuple[str, list[dict]]], links: dict[str, int], when: str,
@@ -1125,12 +1128,20 @@ def main() -> int:
             groups = group_batch(store.queue, n, field_order(cfg),
                                  [c.lower() for c in cfg.get("priority_countries", [])])
             limits = cfg.get("daily_limits") or {}
+            slot_limits = cfg.get("slot_limits") or {}
             state = _load_json(STATE_PATH, {})
             counts = (state.get("daily_counts") or {}).get(today, {})
-            if limits:  # e.g. only 1 HSE post a day; the rest wait in the queue (and expire)
-                groups = [(f, jobs[: max(0, int(limits[f]) - counts.get(f, 0))] if f in limits else jobs)
-                          for f, jobs in groups]
-                groups = [(f, jobs) for f, jobs in groups if jobs]
+
+            def allowed(f: str) -> int:  # e.g. 1 HSE post a day, 8 general jobs per slot / 30 a day
+                a = 10 ** 6
+                if f in limits:
+                    a = min(a, int(limits[f]) - counts.get(f, 0))
+                if f in slot_limits:
+                    a = min(a, int(slot_limits[f]))
+                return max(0, a)
+
+            groups = [(f, jobs[: allowed(f)]) for f, jobs in groups]
+            groups = [(f, jobs) for f, jobs in groups if jobs]
             picked = {id(q) for _, jobs in groups for q in jobs}
             links: dict[str, int] = {}
             for f, jobs in groups:
