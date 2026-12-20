@@ -5,19 +5,25 @@
 
 channel:
   name: Engineering Jobs
-  id: ""                     # filled in once the bot is admin of the channel (e.g. -1001234567890)
-  posts_per_run: 60          # posts per run; runs happen every 2 hours from 08:00 to 22:00
-  post_interval_seconds: 3.5 # pause between posts (Telegram allows ~20 posts/minute in a channel)
+  id: "-1005863089824"       # t.me/Engineering_Jobs9
+  posts_per_run: 0           # 0 = no limit: every queued job is posted at each slot
+  post_interval_seconds: 3.2 # pause between posts (Telegram allows ~20 posts/minute in a channel)
   queue_max_days: 3          # jobs waiting longer than this are dropped (they get stale)
   intro_order: [civil, environmental, sustainability, hse, mechanical, automotive, aerospace, energy, electronics,
                 software, data, chemical, materials, biomedical, industrial, math_physics, architecture, research]
 
 timezone: Europe/Rome
+
+# Posting times (Italy time). Each slot: search everything, then post the whole queue.
+# GitHub sometimes starts scheduled runs late; a slot is still honoured up to this many hours late.
+schedule:
+  slots: ["00:00", "06:00", "15:00", "21:00"]
+  late_tolerance_hours: 4
 posted_keep_days: 60         # remember posted jobs this long so they never repeat
 
 # ---------------------------------------------------------------- search
-hours_old: 26                # only jobs posted in the last N hours
-max_search_minutes: 15       # hard limit for the whole search
+hours_old: 12                # only jobs posted in the last N hours (slots are at most 9 hours apart)
+max_search_minutes: 14       # hard limit for the whole search
 priority_countries: [italy]  # posted first
 
 # Posting language (detected from the description). Others are skipped.
@@ -75,6 +81,27 @@ extra_queries:
     - '"ingegnere meccanico" OR "progettista meccanico" OR "ingegnere elettrico" OR "ingegnere elettronico" OR "ingegnere gestionale"'
     - '"ingegnere informatico" OR "ingegnere chimico" OR "ingegnere dei materiali" OR "ingegnere biomedico" OR "ingegnere energetico"'
     - '(tirocinio OR stage OR tirocinante) (ingegneria OR ingegnere OR engineering)'
+
+# ---------------------------------------------------------------- general jobs (non-engineering)
+# Part-time / student / everyday jobs in Italy. Engineering titles found here still go to their field.
+general_jobs:
+  enabled: true
+  countries: [italy]
+  locations: ["", "Torino"]  # "" = whole country; extra pass around Turin
+  distance_km: 40
+  results_per_query: 60
+  queries:
+    - 'waiter OR waitress OR barista OR bartender OR "kitchen assistant" OR cook OR chef OR housekeeping'
+    - 'cameriere OR cameriera OR barista OR "aiuto cuoco" OR lavapiatti OR "addetto sala" OR "addetto bar"'
+    - '"sales assistant" OR "store assistant" OR "retail assistant" OR commesso OR commessa OR "addetto vendite" OR cassiere'
+    - 'magazziniere OR warehouse OR "addetto logistica" OR picking OR mulettista OR "operaio"'
+    - 'rider OR "delivery driver" OR autista OR corriere OR fattorino OR "consegne"'
+    - '"customer service" OR "call center" OR receptionist OR "front office" OR "data entry" OR "back office"'
+    - '"part time" OR "part-time" OR "student job" OR "lavoro per studenti" OR babysitter OR tutor OR "ripetizioni"'
+    - '"addetto pulizie" OR "cleaning" OR "impresa di pulizie" OR "hostess" OR "steward" OR promoter'
+  exclude_title_keywords: [director, "head of", vp, "vice president", chief, ceo, cfo, cto, coo, president,
+                           "porta a porta", "door to door", "network marketing", mlm, escort, "massaggi",
+                           "massage", "casting", "senza esperienza guadagni"]
 
 # ---------------------------------------------------------------- fields
 # A job is posted only if its TITLE matches one field. First match wins (order matters).

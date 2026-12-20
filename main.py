@@ -7,8 +7,10 @@ on Indeed, LinkedIn and your LinkedIn job-alert e-mails, puts every new one in a
 queue, and posts the queue to a Telegram channel a little at a time through the day.
 
 Commands
-  python main.py search            search all sources, add new jobs to the queue, then post one batch
-  python main.py post              read alert e-mails, add new jobs, post one batch from the queue
+  python main.py run               scheduled run: if a posting slot (00/06/15/21 Rome) is due,
+                                   search everything and post the whole queue (add --force to run anyway)
+  python main.py search            search all sources, add new jobs to the queue, then post
+  python main.py post              read alert e-mails, add new jobs, post from the queue
   python main.py intro             post the welcome message to the channel and pin it
   python main.py status            show queue size and settings
 
@@ -49,6 +51,7 @@ ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.yaml"
 POSTED_PATH = ROOT / "data" / "posted.json"
 QUEUE_PATH = ROOT / "data" / "queue.json"
+STATE_PATH = ROOT / "data" / "state.json"
 
 log = logging.getLogger("jobbot")
 
@@ -280,18 +283,25 @@ class Classifier:
         self.info = cfg.get("fields") or {}
         self.exclude = word_regex(cfg.get("exclude_title_keywords", []), prefix=False)
         self.allowed_langs = set(cfg.get("allowed_posting_languages") or [])
+        g = cfg.get("general_jobs") or {}
+        self.general_exclude = word_regex(g.get("exclude_title_keywords", []), prefix=False)
 
-    def classify(self, job: Job, raw_job_type: str = "") -> str | None:
-        """Fill category/kind/lang on the job. Returns a drop reason, or None if kept."""
+    def classify(self, job: Job, raw_job_type: str = "", general: bool = False) -> str | None:
+        """Fill category/kind/lang on the job. Returns a drop reason, or None if kept.
+        general=True: rows from the general-jobs search; anything that isn't engineering becomes 'general'."""
         t = job.title.lower()
-        if self.exclude and self.exclude.search(t):
-            return "excluded_title"
-        for key, rx in self.fields:
-            if rx.search(t):
-                job.category = key
-                break
-        else:
-            return "no_field"
+        excluded = bool(self.exclude and self.exclude.search(t))
+        if not excluded:
+            for key, rx in self.fields:
+                if rx.search(t):
+                    job.category = key
+                    break
+        if not job.category:
+            if not general:
+                return "excluded_title" if excluded else "no_field"
+            if self.general_exclude and self.general_exclude.search(t):
+                return "excluded_title"
+            job.category = "general"
         if PHD_RE.search(t):
             job.kind = "phd"
         elif INTERNSHIP_RE.search(t) or "internship" in raw_job_type.lower():
@@ -371,6 +381,32 @@ class Scraper:
         if self.out_of_time():
             log.warning("indeed: time budget used up")
 
+    def run_general(self):
+        g = self.cfg.get("general_jobs") or {}
+        if not g.get("enabled", False):
+            return
+        for country in g.get("countries", ["italy"]):
+            for loc in g.get("locations", [""]):
+                for q in g.get("queries", []):
+                    if self.out_of_time():
+                        log.warning("general: time budget used up")
+                        return
+                    with self.lock:
+                        self.calls["indeed"] += 1
+                    kwargs = dict(site_name=["indeed"], search_term=q, country_indeed=country,
+                                  results_wanted=g.get("results_per_query", 60), hours_old=self.hours)
+                    if loc:
+                        kwargs.update(location=loc, distance=g.get("distance_km", 40))
+                    df, err = self._scrape(**kwargs)
+                    if df is not None and not df.empty:
+                        df = df.assign(_general=True)
+                    n = self._add(df, "indeed", country)
+                    if err:
+                        log.warning("general %-10s %-8s | %s | %s", country, loc, q[:40], err[:160])
+                    else:
+                        log.info("general %-10s %-8s | %3d | %s", country, loc, n, q[:55])
+                    time.sleep(1 + random.uniform(0, 1))
+
     def run_linkedin(self):
         scfg = self.cfg["sites"]["linkedin"]
         base_delay = scfg.get("delay_seconds", 15)
@@ -405,10 +441,11 @@ class Scraper:
                 time.sleep(base_delay + random.uniform(0, 5))
 
     def run(self, sites: list[str], countries: list[str]):
-        ex = ThreadPoolExecutor(max_workers=2)
+        ex = ThreadPoolExecutor(max_workers=3)
         futures = []
         if "indeed" in sites and self.cfg["sites"]["indeed"].get("enabled", True):
             futures.append(ex.submit(self.run_indeed, countries))
+            futures.append(ex.submit(self.run_general))
         if "linkedin" in sites and self.cfg["sites"]["linkedin"].get("enabled", True):
             futures.append(ex.submit(self.run_linkedin))
         for f in futures:
@@ -622,6 +659,7 @@ KIND = {"internship": ("🎓", "Internship", "Internship"), "phd": ("📚", "PhD
         "job": ("💼", "Job", "Job")}
 SITE_NAME = {"indeed": "Indeed", "linkedin": "LinkedIn", "linkedin_mail": "LinkedIn"}
 DIVIDER = "━━━━━━━━━━━━━━━"
+GENERAL_INFO = {"label": "General Jobs", "emoji": "🧰", "hashtag": "GeneralJobs"}
 
 
 def e(s: str) -> str:
@@ -637,6 +675,8 @@ def nice_date(iso: str) -> str:
 
 def format_post(job: Job, fields: dict) -> tuple[str, list[tuple[str, str]]]:
     f = fields.get(job.category, {})
+    if job.category == "general":
+        f = GENERAL_INFO
     k_emoji, k_label, k_tag = KIND[job.kind]
     if job.kind == "job" and job.junior:
         k_label += " · Junior"
@@ -683,7 +723,7 @@ def format_intro(cfg: dict) -> str:
         f"👷 <b>{e(ch.get('name', 'Engineering Jobs')).upper()}</b>",
         "",
         "Fresh <b>engineering jobs, internships and PhD positions</b> in Italy 🇮🇹 and across Europe 🇪🇺 "
-        "— posted every day.",
+        "— posted every day at 00:00, 06:00, 15:00 and 21:00 (Italy time).",
         "",
         "Made for engineering students and graduates: Bachelor's, Master's and PhD.",
         "",
@@ -694,6 +734,10 @@ def format_intro(cfg: dict) -> str:
             [k for k in fields if k not in (ch.get("intro_order") or [])]
     for f in (fields[k] for k in order):
         lines.append(f"{f.get('emoji', '🔧')} {e(f.get('label', ''))} — #{f.get('hashtag', '')}")
+    if (cfg.get("general_jobs") or {}).get("enabled"):
+        g = GENERAL_INFO
+        lines += ["", f"➕ Plus {g['emoji']} <b>{g['label']}</b> in Italy (part-time, hospitality, retail, "
+                      f"logistics, customer service…) — #{g['hashtag']}"]
     lines += [
         "",
         "🎓 #Internship    💼 #Job    📚 #PhD",
@@ -742,7 +786,7 @@ def collect(rows, clf: Classifier, store: Store, today: str) -> tuple[list[Job],
             drops["duplicate"] = drops.get("duplicate", 0) + 1
             continue
         batch_keys.update((job.id, job.tc_key))
-        reason = clf.classify(job, clean(row.get("job_type")))
+        reason = clf.classify(job, clean(row.get("job_type")), general=str(row.get("_general")) == "True")
         if reason is None and store.known(job):
             reason = "already_known"
         if reason:
@@ -750,6 +794,37 @@ def collect(rows, clf: Classifier, store: Store, today: str) -> tuple[list[Job],
             continue
         new.append(job)
     return new, drops
+
+
+# ------------------------------------------------------------------ schedule
+def due_slot(cfg: dict, tz: ZoneInfo) -> str:
+    """Return the id of the posting slot that is due now (and not done yet), else ''.
+    GitHub starts scheduled runs late sometimes, so a slot stays valid for a few hours."""
+    sch = cfg.get("schedule") or {}
+    slots = sch.get("slots") or ["00:00", "06:00", "15:00", "21:00"]
+    tol = timedelta(hours=float(sch.get("late_tolerance_hours", 4)))
+    now = datetime.now(tz)
+    done = set(_load_json(STATE_PATH, {}).get("done_slots", []))
+    best = None
+    for day in (now.date() - timedelta(days=1), now.date(), now.date() + timedelta(days=1)):
+        for hhmm in slots:
+            h, m = (int(x) for x in hhmm.split(":"))
+            start = datetime(day.year, day.month, day.day, h, m, tzinfo=tz)
+            if start - timedelta(minutes=30) <= now <= start + tol:
+                best = start  # latest matching slot wins
+    if best is None:
+        return ""
+    sid = best.strftime("%Y-%m-%dT%H:%M")
+    return "" if sid in done else sid
+
+
+def mark_slot_done(slot_id: str):
+    state = _load_json(STATE_PATH, {})
+    done = [s for s in state.get("done_slots", []) if s >= (date.today() - timedelta(days=3)).isoformat()]
+    if slot_id not in done:
+        done.append(slot_id)
+    state["done_slots"] = done
+    STATE_PATH.write_text(json.dumps(state, indent=1), encoding="utf-8")
 
 
 # ------------------------------------------------------------------ main
@@ -760,12 +835,13 @@ def load_config() -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Engineering Jobs — Telegram channel bot")
-    ap.add_argument("command", nargs="?", default="post", choices=["search", "post", "intro", "status"])
+    ap.add_argument("command", nargs="?", default="post", choices=["run", "search", "post", "intro", "status"])
     ap.add_argument("--dry-run", action="store_true", help="print posts, send nothing, save nothing")
     ap.add_argument("--countries", help="comma list to override indeed_countries (testing)")
     ap.add_argument("--sites", default="indeed,linkedin", help="comma list: indeed,linkedin")
     ap.add_argument("--hours", type=int, help="override hours_old")
-    ap.add_argument("--max-posts", type=int, help="override posts_per_run")
+    ap.add_argument("--max-posts", type=int, help="override posts_per_run (0 = no limit)")
+    ap.add_argument("--force", action="store_true", help="'run': ignore the slot schedule")
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
@@ -799,11 +875,20 @@ def main() -> int:
             log.info("intro posted and pinned")
         return 0
 
+    slot_id = ""
+    if args.command == "run":
+        slot_id = due_slot(cfg, tz)
+        if not slot_id and not args.force:
+            log.info("no posting slot due right now — nothing to do")
+            return 0
+        slot_id = slot_id or datetime.now(tz).strftime("%Y-%m-%dT%H:%M") + "-manual"
+        log.info("running slot %s", slot_id)
+
     t0 = time.time()
     clf = Classifier(cfg)
     rows: list[tuple[dict, str, str]] = []
 
-    if args.command == "search":
+    if args.command in ("search", "run"):
         hours = args.hours or int(cfg.get("hours_old", 26))
         countries = [c.strip().lower() for c in
                      (args.countries.split(",") if args.countries else cfg["indeed_countries"])]
@@ -827,7 +912,14 @@ def main() -> int:
     log.info("new in queue: %d | dropped %s | expired from queue: %d | queue now: %d",
              len(new), drops, dropped_old, len(store.queue))
 
-    n = args.max_posts if args.max_posts is not None else int(ch.get("posts_per_run", 60))
+    if slot_id and not slot_id.endswith("-manual") and not args.dry_run:
+        start = datetime.strptime(slot_id, "%Y-%m-%dT%H:%M").replace(tzinfo=tz)
+        wait = (start - datetime.now(tz)).total_seconds()
+        if 0 < wait < 1800:
+            log.info("search done early — waiting %.0f s for the %s slot", wait, slot_id[-5:])
+            time.sleep(wait)
+    n = args.max_posts if args.max_posts is not None else int(ch.get("posts_per_run", 0))
+    n = n if n > 0 else 10 ** 6  # 0 = no limit
     posted = 0
     try:
         if not can_post:
@@ -850,6 +942,8 @@ def main() -> int:
     finally:
         if not args.dry_run:
             store.save()
+            if slot_id:
+                mark_slot_done(slot_id)
     log.info("posted %d | queue left %d | done in %.0fs", posted, len(store.queue), time.time() - t0)
     return 0
 

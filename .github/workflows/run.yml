@@ -1,0 +1,46 @@
+name: Engineering Jobs (00:00 · 06:00 · 15:00 · 21:00 Italy)
+
+on:
+  schedule:
+    # Fires ~15 min before each slot. Both winter (UTC+1) and summer (UTC+2) times are listed;
+    # main.py only works when an Italy-time slot is actually due, so the extra triggers exit in seconds.
+    - cron: "45 21,22,3,4,12,13,18,19 * * *"
+  workflow_dispatch: {}      # "Run workflow" button = run right now
+
+permissions:
+  contents: write            # saves data/queue.json, data/posted.json, data/state.json
+
+concurrency:
+  group: engineering-jobs
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Search and post
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          JOBSPY_PROXIES: ${{ secrets.JOBSPY_PROXIES }}
+        run: python main.py run ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+
+      - name: Save queue
+        if: always()
+        run: |
+          git config user.name "engineering-jobs-bot"
+          git config user.email "engineering-jobs-bot@users.noreply.github.com"
+          git add data/
+          git diff --cached --quiet || (git commit -m "slot $(date -u +%FT%H%M)" && git pull --rebase && git push)
