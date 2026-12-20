@@ -1,139 +1,239 @@
 # =====================================================================
-#  Job Hunter Bot — settings
-#  Tuned for: Rasoul Khazaei — M.Sc. Environmental & Land Eng. (PoliTo × RWTH),
-#  B.Sc. Civil Eng., ~4 yrs construction/energy project technical office,
-#  LCA/EPD/GHG/CSRD, HSE (D.Lgs. 81/2008), remediation & groundwater.
-#  Edit freely — every change is picked up on the next daily run.
+#  Engineering Jobs — channel bot settings
+#  Every change here is used on the next run.
 # =====================================================================
 
-# Time zone for the report date
+channel:
+  name: Engineering Jobs
+  id: ""                     # filled in once the bot is admin of the channel (e.g. -1001234567890)
+  posts_per_run: 60          # posts per run; runs happen every 2 hours from 08:00 to 22:00
+  post_interval_seconds: 3.5 # pause between posts (Telegram allows ~20 posts/minute in a channel)
+  queue_max_days: 3          # jobs waiting longer than this are dropped (they get stale)
+  intro_order: [civil, environmental, sustainability, hse, mechanical, automotive, aerospace, energy, electronics,
+                software, data, chemical, materials, biomedical, industrial, math_physics, architecture, research]
+
 timezone: Europe/Rome
+posted_keep_days: 60         # remember posted jobs this long so they never repeat
 
-# Hard limit for the whole search; whatever was found by then is sent
-max_search_minutes: 12
+# ---------------------------------------------------------------- search
+hours_old: 26                # only jobs posted in the last N hours
+max_search_minutes: 15       # hard limit for the whole search
+priority_countries: [italy]  # posted first
 
-# Only jobs posted in the last N hours (26 = one daily run + a safety margin)
-hours_old: 26
-
-# Max single job messages per day. If there are more, ALL of today's jobs
-# are also sent as one CSV file (opens in Excel / Google Sheets).
-max_messages: 40
-
-# Send a short report even on days with no new jobs
-send_empty_report: true
-
-# Forget sent jobs after this many days (keeps data/seen.json small)
-seen_keep_days: 60
-
-# Shown first in the daily list (after internships)
-priority_countries: [italy, germany]
-
-# Posting language filter (detected from the job description).
-# en=English it=Italian de=German fr=French nl=Dutch es=Spanish pt=Portuguese
-# pl=Polish nordic=Swedish/Danish/Norwegian  unknown=could not detect (e.g. LinkedIn)
-# Jobs written in any other language are skipped. Add "de" here if you want German postings.
+# Posting language (detected from the description). Others are skipped.
+# en=English it=Italian de=German fr=French nl=Dutch es=Spanish unknown=not detectable (e.g. LinkedIn)
 allowed_posting_languages: [en, it, unknown]
-
-# PhD positions are kept and tagged 📚 (set false to drop them)
-include_phd: true
 
 sites:
   indeed:
     enabled: true
-    results_per_query: 40
-    delay_seconds: 1.5
+    results_per_query: 50
+    workers: 3               # countries searched in parallel
+    delay_seconds: 1.0
   linkedin:
     enabled: true
-    results_per_query: 40
-    delay_seconds: 15        # pause between LinkedIn searches
+    results_per_query: 50
+    delay_seconds: 15
     max_blocks: 2            # stop LinkedIn for the day after this many rate-limit blocks
-    fetch_description: false # true = posting-language check for LinkedIn too, but many more requests
+    fetch_description: false
     locations: ["European Union", "United Kingdom", "Switzerland"]
 
-# LinkedIn job-alert e-mails in your Gmail (needs GMAIL_ADDRESS + GMAIL_APP_PASSWORD secrets)
+# LinkedIn job-alert e-mails in Gmail (needs GMAIL_ADDRESS + GMAIL_APP_PASSWORD secrets)
 mail:
   enabled: true
-  lookback_days: 2          # read alert e-mails from the last N days (already-sent jobs are skipped)
-  apply_filters: true       # false = send every job from your alerts, even outside the 5 fields
+  lookback_days: 2
   senders: [jobalerts-noreply@linkedin.com, jobs-noreply@linkedin.com, jobs-listings@linkedin.com]
 
-# Indeed has one site per country
-indeed_countries:
-  - italy
-  - germany
-  - netherlands
-  - belgium
-  - france
-  - spain
-  - portugal
-  - austria
-  - switzerland
-  - uk
-  - ireland
-  - denmark
-  - sweden
-  - norway
-  - finland
-  - luxembourg
-  - poland
-  - czech republic
-  - hungary
-  - greece
-  - romania
+indeed_countries: [italy, germany, netherlands, belgium, france, spain, portugal, austria, switzerland, uk,
+                   ireland, denmark, sweden, norway, finland, luxembourg, poland, czech republic, hungary,
+                   greece, romania]
 
-# Search queries — run on every Indeed country and every LinkedIn location.
-# Boolean syntax (OR, quotes, parentheses) works on both sites.
+# Run on every Indeed country and every LinkedIn location (OR / quotes / brackets work on both)
 queries:
-  - '"life cycle assessment" OR LCA OR EPD OR "carbon footprint" OR "embodied carbon"'
-  - 'sustainability OR ESG OR CSRD OR decarbonisation OR "circular economy"'
-  - '"environmental engineer" OR "environmental consultant" OR "environmental specialist" OR "environmental scientist"'
-  - '"civil engineer" OR "site engineer" OR "structural engineer" OR "construction engineer"'
-  - 'HSE OR EHS OR QHSE OR HSEQ OR "health and safety"'
-  - '"environmental remediation" OR "soil remediation" OR "remediation engineer" OR groundwater OR hydrogeologist OR hydrogeology OR "contaminated land"'
-  - '(internship OR intern OR trainee OR "working student" OR graduate) (sustainability OR environmental OR LCA OR ESG OR HSE OR civil OR groundwater)'
+  - '"civil engineer" OR "structural engineer" OR "site engineer" OR "construction engineer" OR "geotechnical engineer" OR BIM'
+  - '"environmental engineer" OR "environmental consultant" OR "water engineer" OR remediation OR hydrogeologist OR "waste management"'
+  - 'sustainability OR ESG OR LCA OR "life cycle assessment" OR "carbon footprint" OR decarbonisation'
+  - 'HSE OR EHS OR QHSE OR "health and safety" OR "safety engineer"'
+  - '"mechanical engineer" OR "design engineer" OR mechatronics OR "R&D engineer" OR "test engineer"'
+  - '"automotive engineer" OR "aerospace engineer" OR "vehicle engineer" OR avionics OR powertrain'
+  - '"electrical engineer" OR "energy engineer" OR "power systems" OR "renewable energy" OR "nuclear engineer" OR photovoltaic'
+  - '"electronic engineer" OR "electronics engineer" OR embedded OR "hardware engineer" OR "telecommunications engineer" OR FPGA OR semiconductor'
+  - '"software engineer" OR "software developer" OR "computer engineer" OR cybersecurity OR "cloud engineer" OR devops'
+  - '"data scientist" OR "data engineer" OR "machine learning" OR "AI engineer" OR "data analyst"'
+  - '"chemical engineer" OR "process engineer" OR "materials engineer" OR polymer OR metallurgist OR "food engineer"'
+  - '"biomedical engineer" OR "medical device" OR "clinical engineer" OR bioengineering'
+  - '"industrial engineer" OR "production engineer" OR "manufacturing engineer" OR "quality engineer" OR "supply chain" OR "project engineer"'
+  - '(internship OR intern OR trainee OR graduate OR "working student") (engineering OR engineer)'
+  - '(PhD OR doctoral OR postdoc) (engineering OR physics OR mathematics OR architecture)'
+  - 'architect OR "urban planner" OR "landscape architect" OR "product designer"'
 
-# Extra local-language queries for specific Indeed countries
+# Extra local-language searches
 extra_queries:
   italy:
-    - 'ambientale OR sostenibilità OR bonifiche OR "ingegnere civile" OR "tecnico HSE" OR RSPP'
-    - '(tirocinio OR stage OR tirocinante) (ambientale OR sostenibilità OR HSE OR LCA OR edile OR civile)'
+    - '"ingegnere civile" OR "ingegnere edile" OR "ingegnere strutturista" OR "direttore di cantiere" OR "tecnico di cantiere"'
+    - '"ingegnere ambientale" OR "tecnico ambientale" OR "tecnico HSE" OR RSPP OR sostenibilità'
+    - '"ingegnere meccanico" OR "progettista meccanico" OR "ingegnere elettrico" OR "ingegnere elettronico" OR "ingegnere gestionale"'
+    - '"ingegnere informatico" OR "ingegnere chimico" OR "ingegnere dei materiali" OR "ingegnere biomedico" OR "ingegnere energetico"'
+    - '(tirocinio OR stage OR tirocinante) (ingegneria OR ingegnere OR engineering)'
 
-# Categories — a job is kept only if its TITLE matches one of these keywords.
-# Order matters: the first matching category wins.
+# ---------------------------------------------------------------- fields
+# A job is posted only if its TITLE matches one field. First match wins (order matters).
 # Keywords match the start of a word ("sustainab" matches "sustainability").
-categories:
-  remediation:
-    label: "💧 رمدیشن و آب زیرزمینی"
-    title_keywords: [remediation, groundwater, hydrogeolog, hydrolog, contaminat, "contaminated land",
-                     soil, bonific, grundwasser, altlast, geo-environment, geoenvironment, "water resources", hydraulic]
-  lca:
-    label: "🌱 LCA و پایداری"
-    title_keywords: [lca, "life cycle assess", "life-cycle assess", "lifecycle assess", "life cycle analys",
-                     epd, "carbon footprint", "carbon account", "carbon manag", "carbon analyst", "carbon consult",
-                     "carbon specialist", "carbon report", "low carbon", "low-carbon", "embodied carbon",
-                     ghg, co2, emission, sustainab, esg, csrd, climate, decarboni, circular, "net zero", "net-zero",
-                     "energy transition", nachhaltig, sostenib, durabilit, duurzaam]
+fields:
   hse:
-    label: "🦺 HSE"
+    label: Health, Safety & Environment
+    emoji: "🦺"
+    hashtag: HSE
     title_keywords: [hse, ehs, qhse, hseq, "health and safety", "health & safety", "health, safety",
                      "safety engineer", "safety officer", "safety manager", "safety specialist", "safety advisor",
                      "safety coordinator", "safety supervisor", "safety technician", "safety consult",
                      "process safety", "fire safety", "site safety", "construction safety", "occupational safety",
-                     sicurezza, arbeitssicherheit, rspp, aspp, "sécurité"]
+                     sicurezza, rspp, aspp, arbeitssicherheit]
+  sustainability:
+    label: Sustainability & LCA
+    emoji: "🌱"
+    hashtag: Sustainability
+    title_keywords: [sustainab, sostenib, nachhaltig, durabilit, duurzaam, esg, csrd, lca, "life cycle assess",
+                     "life-cycle assess", "lifecycle assess", epd, "carbon footprint", "carbon account", "carbon manag",
+                     "carbon analyst", "carbon consult", "carbon specialist", "low carbon", "low-carbon",
+                     "embodied carbon", ghg, co2, emission, climate, decarboni, circular, "net zero", "net-zero"]
   environmental:
-    label: "🌍 مهندسی محیط زیست"
-    title_keywords: [environment, environnement, umwelt, ambient, milieu, ecolog, "waste management", wastewater,
-                     "water treatment", "air quality", permitting]
+    label: Environmental Engineering
+    emoji: "🌍"
+    hashtag: Environmental
+    title_keywords: [environment, environnement, umwelt, ambient, milieu, ecolog, wastewater, "waste management",
+                     "water treatment", "water engineer", "water resources", hydraulic, idraulic, hydrolog,
+                     hydrogeolog, idrogeolog, groundwater, remediation, contaminat, bonific, grundwasser, altlast,
+                     "air quality", permitting, geoenviron, geo-environ]
+  biomedical:
+    label: Biomedical Engineering
+    emoji: "🧬"
+    hashtag: Biomedical
+    title_keywords: [biomedic, bioengineer, bioingegn, "medical device", "dispositivi medici", "clinical engineer",
+                     "ingegneria clinica", "ingegnere clinico", medtech, bioprocess, biotech]
+  data:
+    label: Data Science & AI
+    emoji: "📊"
+    hashtag: DataAI
+    title_keywords: ["data scien", "data engineer", "data analyst", "data architect", "machine learning",
+                     "ml engineer", "mlops", "ai engineer", "ai specialist", "ai developer", "artificial intelligence",
+                     "intelligenza artificiale", "deep learning", "computer vision", nlp, llm, "big data",
+                     "business intelligence", "bi analyst", "bi developer", "power bi", analytics]
+  software:
+    label: Software & Computer Engineering
+    emoji: "💻"
+    hashtag: Software
+    title_keywords: [software, developer, sviluppator, entwickler, programmer, programmator, "full stack",
+                     "full-stack", fullstack, frontend, "front-end", "front end", backend, "back-end", "back end",
+                     devops, "cloud engineer", "cloud architect", cyber, "security engineer", "security analyst",
+                     "computer engineer", informatic, "it engineer", "network engineer", "qa engineer",
+                     "test automation", "site reliability", "solution architect", "solutions architect",
+                     "software architect", "it architect", "salesforce", "sap consultant", "game", "mobile dev",
+                     android, ios, "support engineer", "soc analyst", "systems administrator", sysadmin]
+  electronics:
+    label: Electronics & Telecommunications
+    emoji: "📡"
+    hashtag: Electronics
+    title_keywords: [electronic, elettronic, elektronik, électronique, embedded, firmware, hardware, fpga, asic,
+                     "rf engineer", "rf design", microwave, antenna, telecom, telecomunic, "signal processing",
+                     semiconductor, photonic, optical, optoelectr, quantum, pcb, analog, "digital design", vlsi,
+                     "chip design", "verification engineer"]
+  energy:
+    label: Energy & Electrical Engineering
+    emoji: "⚡"
+    hashtag: Energy
+    title_keywords: [energy, energi, energet, electrical, elettric, elektro, électrique, "power engineer",
+                     "power system", "power electronics", "power plant", renewable, rinnovabil, nuclear,
+                     nucleare, photovolta, fotovolta, solar, "wind energy", "wind turbine", "wind farm", "wind power", eolic, grid, battery, batteri, hydrogen,
+                     idrogeno, substation, "high voltage", "medium voltage", hvdc]
+  aerospace:
+    label: Aerospace Engineering
+    emoji: "✈️"
+    hashtag: Aerospace
+    title_keywords: [aerospace, aerospazial, aeronaut, aircraft, avionic, flight, satellite, spacecraft, "space system", "space engineer", "space industry",
+                     propulsion, airframe, aerostructur, luftfahrt, "rocket", "launcher", "uav", drone]
+  automotive:
+    label: Automotive Engineering
+    emoji: "🚗"
+    hashtag: Automotive
+    title_keywords: [automotive, vehicle, veicol, fahrzeug, powertrain, chassis, "e-mobility", motorsport,
+                     homologation, omologazion, adas, "autonomous driving"]
+  chemical:
+    label: Chemical & Food Engineering
+    emoji: "🧪"
+    hashtag: Chemical
+    title_keywords: [chemical, chimic, chemie, chimique, chemist, "process engineer", "process technolog",
+                     "process development", polymer, polimer, pharma, "food engineer", "food technolog", "food tech",
+                     "food safety", alimentar, lebensmittel, formulation, petrochem, refinery, raffineri,
+                     "oil and gas", "oil & gas", fermentation]
+  materials:
+    label: Materials Engineering
+    emoji: "🔩"
+    hashtag: Materials
+    title_keywords: ["materials engineer", "material engineer", "materials scien", "material scien",
+                     "materials specialist", "materials technolog", "materials develop", "materials research",
+                     "ingegnere dei materiali", materiali, metallurg, composite, compositi, ceramic, welding, saldatur, corrosion, coating,
+                     "additive manufacturing", "3d printing", nanomaterial, werkstoff]
   civil:
-    label: "🏗 مهندسی عمران"
-    title_keywords: [civil, "structural engineer", "site engineer", construction, bauingenieur, bauleit, edil,
-                     cantiere, cantier, "génie civil", "genie civil", geotechn, "ufficio tecnico", "technical office",
-                     infrastruttur, "opere civili", "lavori pubblici", "direzione lavori", "direttore lavori"]
+    label: Civil Engineering
+    emoji: "🏗"
+    hashtag: Civil
+    title_keywords: [civil, "structural engineer", "structural design", strutturist, "site engineer", construction,
+                     costruzion, edil, cantier, geotechn, geotecn, bim, bauingenieur, bauleit, tiefbau,
+                     "génie civil", "genie civil", infrastruttur, "opere civili", "lavori pubblici",
+                     "direzione lavori", "direttore lavori", "quantity surveyor", surveyor, topograf, "building engineer",
+                     "technical office", "ufficio tecnico", railway, ferroviar, tunnel, bridge, "road engineer",
+                     "transport engineer", "traffic engineer", "site manager", geometra, "direttore operativo",
+                     "gare e appalti", "ufficio gare", "tender engineer", "cost engineer", estimator, computista]
+  mechanical:
+    label: Mechanical Engineering
+    emoji: "⚙️"
+    hashtag: Mechanical
+    title_keywords: [mechanical, meccanic, maschinenbau, mécanique, mechatron, meccatron, "design engineer",
+                     "product engineer", "product development engineer", "r&d engineer", "test engineer",
+                     "validation engineer", cae, cfd, hvac, thermal, piping, "rotating equipment",
+                     "maintenance engineer", manutenzion, progettist, tooling, "machine design", robotic, robotica,
+                     "field service engineer", "application engineer", "sales engineer", "commissioning engineer",
+                     "r&d"]
+  architecture:
+    label: Architecture & Design
+    emoji: "🏛"
+    hashtag: Architecture
+    title_keywords: [architect, architett, architekt, architecte, "urban plan", urbanist, landscape, paesagg,
+                     "interior design", "town planner", "spatial planner", drafter, draftsman, "cad technician",
+                     disegnator, "industrial designer", "product designer", "ux designer", "ui designer", "ux/ui",
+                     "ui/ux", "graphic designer", "visual designer", "service designer"]
 
-# Titles containing any of these whole words are skipped
-exclude_title_keywords: [senior, sr, "sr.", lead, principal, head, director, chief, vp, "vice president", partner,
-                         postdoc, postdoctoral, "post-doc", professor, lecturer,
-                         "functional safety", "food safety", "drug safety", "patient safety", pharmacovigilance,
-                         software, developer, sales, "account manager", aml, kyc, "financial crime", cyber,
-                         informatica, vulnerability, finance, docenti, docente, teacher, insegnante,
-                         pulizie, pulizia, cleaning, cleaner, "critical environment"]
+  industrial:
+    label: Industrial & Management Engineering
+    emoji: "🏭"
+    hashtag: Industrial
+    title_keywords: [industrial, industriale, industriel, production, produzion, produktion, manufactur,
+                     "process improvement", "continuous improvement", lean, "six sigma", "operations engineer",
+                     "operations analyst", "supply chain", logistic, procurement, buyer, purchasing, "planning engineer",
+                     planner, "project engineer", "project manager", "project management", "quality engineer",
+                     "quality assurance", "quality control", quality, qualità, qualität, gestional,
+                     "management engineer", "plant engineer", "engineering manager", "technical manager"]
+  math_physics:
+    label: Mathematics & Physics
+    emoji: "📐"
+    hashtag: MathPhysics
+    title_keywords: [mathemat, matematic, physic, physik, fisic, quantitative, quant, actuar, computational,
+                     statistic, "numerical", "simulation engineer", "modelling engineer", "modeling engineer"]
+  research:
+    label: Research & PhD
+    emoji: "🔬"
+    hashtag: Research
+    title_keywords: [phd, ph.d, doctoral, dottorato, doktorand, postdoc, "post-doc", "research fellow", researcher,
+                     ricercator, "research engineer", "research assistant", "research associate", "assegno di ricerca"]
+
+# Titles with any of these whole words are skipped
+exclude_title_keywords: [director, "head of", vp, "vice president", chief, ceo, cto, cfo, coo, president,
+                         teacher, teachers, docente, docenti, insegnante, lecturer, professor, pulizie, pulizia,
+                         cleaning, cleaner, aml, kyc, "financial crime", driver, drivers, autista, fahrer, mechanic,
+                         operaio, operai, operator, operatore, operatrice, electrician, elettricista, welder,
+                         saldatore, warehouse, magazziniere, "sales representative", "account executive", cashier,
+                         cassiere, "customer service", receptionist, nurse, infermiere, infermiera,
+                         "business developer", "business development", attendant, "cabin crew", pharmacist,
+                         farmacista, lawyer, avvocato, litigation, paralegal, worker, workers, laborer, labourer,
+                         manovale, muratore, carpenter, carpentiere, plumber]

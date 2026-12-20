@@ -1,113 +1,45 @@
-# 🤖 ربات جاب‌یاب اروپا (Job Hunter Bot)
+# 👷 Engineering Jobs — ربات کانال تلگرام
 
-هر روز صبح خودش تو **Indeed** (۲۱ کشور اروپایی) و **LinkedIn** (اتحادیه اروپا، بریتانیا، سوئیس) می‌گرده و هر کارآموزی یا کار جدیدِ مرتبط رو با یک قالب ثابت و دکمه **✅ اپلای** تو تلگرام برات می‌فرسته.
+هر روز آگهی‌های **کار، کارآموزی و دکترا** در همه رشته‌های مهندسی (ایتالیا اول، بعد اروپا) رو از **Indeed**، **LinkedIn** و ایمیل‌های Job Alert لینکدین پیدا می‌کنه و تو کانال تلگرام پست می‌کنه — انگلیسی، با قالب ثابت و دکمه **Apply**.
 
-**حوزه‌ها (بر اساس رزومه‌ت):** LCA و پایداری (EPD، GHG، CSRD، ESG) · مهندسی محیط زیست · مهندسی عمران · HSE · رمدیشن و آب زیرزمینی
-
-**ترتیب ارسال:** اول کارآموزی‌ها ← بعد کار ← بعد PhD؛ داخل هرکدوم اول ایتالیا و آلمان.
-
----
-
-## نمونه پیام
-
-```
-🎓 کارآموزی  |  🌱 LCA و پایداری
-━━━━━━━━━━━━━━━
-📌 عنوان: Werkstudent Produktnachhaltigkeit und Life Cycle Assessment
-🏢 شرکت: BMW Group
-📍 محل: Munich, Bavaria, Germany  🇩🇪 آلمان
-🗣 زبان آگهی: انگلیسی
-⚠️ زبان لازم (احتمالی): آلمانی
-📅 تاریخ انتشار: 2026-12-19
-🔎 منبع: LinkedIn
-🔗 لینک اپلای: باز کردن
-[ ✅ اپلای ]  [ 🔎 آگهی در LinkedIn ]
-```
-
-هر روز اول یک **گزارش خلاصه** میاد (تعداد کل، به تفکیک حوزه و کشور). اگه بیشتر از ۴۰ مورد باشه، لیست کامل به‌صورت فایل CSV هم میاد.
-
----
-
-## راه‌اندازی (۱۵ دقیقه، رایگان)
-
-### ۱) ساخت ربات تلگرام
-1. تو تلگرام به **@BotFather** پیام بده ← `/newbot`
-2. یه اسم و یه یوزرنیم (آخرش `bot`) بده
-3. **توکن** رو کپی کن (شبیه `7123456789:AAH...`)
-
-### ۲) گرفتن Chat ID
-1. ربات خودت رو باز کن و `/start` بزن
-2. تو مرورگر این آدرس رو باز کن (توکن خودت رو بذار):
-   `https://api.telegram.org/bot<TOKEN>/getUpdates`
-3. عدد جلوی `"chat":{"id":` همون **Chat ID** توئه
-   (یا با پایتون: `python get_chat_id.py <TOKEN>`)
-
-### ۳) گذاشتن کد روی GitHub
-1. تو github.com یه ریپوی جدید **Private** بساز (مثلاً `job-hunter-bot`)
-2. **Add file ← Upload files** ← همه فایل‌های این پوشه رو بکش و رها کن
-3. ⚠️ پوشه `.github` مخفیه و ممکنه آپلود نشه. اگه نشد:
-   **Add file ← Create new file** ← اسمش رو بنویس `.github/workflows/daily.yml` ← محتوای فایل `daily.yml` رو paste کن ← Commit
-
-### ۴) گذاشتن توکن و Chat ID (Secrets)
-ریپو ← **Settings ← Secrets and variables ← Actions ← New repository secret**
-
-| Name | Value |
+## چطور کار می‌کنه
+| کی | چی |
 |---|---|
-| `TELEGRAM_BOT_TOKEN` | توکن مرحله ۱ |
-| `TELEGRAM_CHAT_ID` | عدد مرحله ۲ |
+| هر روز صبح (~۶:۱۳ به وقت ایتالیا) | جستجوی کامل ← آگهی‌های جدید میرن تو صف ← ۶۰ تای اول پست میشن |
+| هر ۲ ساعت از ۸:۳۷ تا ۲۲:۳۷ | ایمیل‌ها چک میشن ← ۶۰ پست بعدی از صف |
 
-### ۵) تست و روشن کردن
-تب **Actions** ← **Daily job hunt** ← **Run workflow**
-چند دقیقه بعد پیام‌ها میاد. از اینجا به بعد **هر روز ساعت ۷:۱۳ صبح (به وقت ایتالیا)** خودکار اجرا میشه.
+- پست‌ها بین رشته‌ها **قاطی** میشن (نه ۲۰ تا نرم‌افزار پشت سر هم)؛ کارآموزی‌ها و ایتالیا اول.
+- هیچ آگهی‌ای دو بار پست نمیشه (`data/posted.json`). صف: `data/queue.json`.
+- گیت‌هاب گاهی اجرای زمان‌بندی‌شده رو دیر شروع می‌کنه؛ طبیعیه.
 
----
+## رشته‌ها (۱۸ تا)
+🏗 Civil · 🌍 Environmental · 🌱 Sustainability & LCA · 🦺 HSE · ⚙️ Mechanical · 🚗 Automotive · ✈️ Aerospace · ⚡ Energy & Electrical · 📡 Electronics & Telecom · 💻 Software · 📊 Data & AI · 🧪 Chemical & Food · 🔩 Materials · 🧬 Biomedical · 🏭 Industrial & Management · 📐 Math & Physics · 🏛 Architecture & Design · 🔬 Research & PhD
 
-## 📧 آگهی‌های ایمیل لینکدین (اختیاری، پیشنهادی)
-ربات روزی ۴ بار (۹:۴۳، ۱۳:۴۳، ۱۷:۴۳، ۲۱:۴۳) ایمیل‌های Job Alert لینکدین رو تو Gmail می‌خونه و آگهی‌های جدیدش رو با همون قالب می‌فرسته. صبح‌ها هم همراه جستجوی اصلی چک میشه.
-فقط ایمیل رو **می‌خونه**؛ چیزی پاک یا علامت‌گذاری نمی‌کنه.
-
-**راه‌اندازی (۳ دقیقه):**
-1. برو `myaccount.google.com/security` و مطمئن شو **2-Step Verification** روشنه
-2. برو `myaccount.google.com/apppasswords` ← یه اسم بنویس (مثلاً `job bot`) ← **Create**
-3. یه رمز ۱۶ حرفی نشون میده ← کپی کن
-4. تو گیت‌هاب دو تا Secret دیگه بساز:
-   - `GMAIL_ADDRESS` ← آدرس جیمیلت
-   - `GMAIL_APP_PASSWORD` ← همون رمز ۱۶ حرفی
-5. تست: تب **Actions** ← **Check LinkedIn alert e-mails** ← **Run workflow**
-
-هر وقت خواستی قطعش کنی، همون App Password رو تو صفحه گوگل پاک کن.
-
----
+## Secrets گیت‌هاب
+| اسم | لازمه؟ |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | ✅ |
+| `GMAIL_ADDRESS`، `GMAIL_APP_PASSWORD` | اختیاری (ایمیل‌های لینکدین) |
+| `TELEGRAM_CHANNEL_ID` | اختیاری — اگه نذاری از `channel.id` تو `config.yaml` استفاده میشه |
 
 ## تنظیمات (`config.yaml`)
-
-| چی می‌خوای عوض کنی | کجا |
+| چی | کجا |
 |---|---|
-| کلمات جستجو | `queries` |
-| کشورها | `indeed_countries` / `linkedin.locations` |
-| کلمات عنوانی که هر حوزه رو مشخص می‌کنه | `categories` |
-| حذف عنوان‌های سینیور/مدیر و … | `exclude_title_keywords` (اگه سینیور هم می‌خوای `senior` رو پاک کن) |
-| آگهی‌های آلمانی‌زبان هم بیاد | `allowed_posting_languages` ← `de` اضافه کن |
-| حداکثر پیام در روز | `max_messages` |
-| ساعت اجرا | فایل `.github/workflows/daily.yml` ← خط `cron` (به وقت UTC) |
+| تعداد پست در هر نوبت | `channel.posts_per_run` |
+| ساعت‌ها | `.github/workflows/post.yml` و `search.yml` (به وقت UTC) |
+| کلمات جستجو | `queries` و `extra_queries` |
+| رشته‌ها، ایموجی، هشتگ | `fields` |
+| عنوان‌هایی که نیاد | `exclude_title_keywords` |
+| زبان آگهی‌ها | `allowed_posting_languages` |
 
-⚠️ آگهی‌هایی که متنشون **آلمانی، فرانسوی، هلندی و …** نوشته شده فعلاً حذف میشن (چون معمولاً اون زبان رو لازم دارن). انگلیسی و ایتالیایی میاد.
-
----
-
-## نکته‌ها
-- **تکراری نمیاد:** آگهی‌های ارسال‌شده تو `data/seen.json` ذخیره میشن.
-- **لینکدین** گاهی محدودیت (429) میده؛ ربات صبر می‌کنه و دوباره امتحان می‌کنه، و اگه نشد تو گزارش روزانه می‌نویسه. ایندید پایدارتره.
-  اگه لینکدین زیاد بلاک شد، می‌تونی پراکسی بذاری: Secret به اسم `JOBSPY_PROXIES` با فرمت `user:pass@host:port`
-- **هزینه:** هر اجرا حداکثر حدود ۱۵ دقیقه‌ست؛ ریپوی Private ماهی ۲۰۰۰ دقیقه رایگان داره — کافیه.
-
-## اجرا روی سرور (به‌جای GitHub)
+## دستورها (روی کامپیوتر/سرور)
 ```bash
 pip install -r requirements.txt
-export TELEGRAM_BOT_TOKEN=xxx TELEGRAM_CHAT_ID=123
-python main.py --test-telegram        # تست اتصال
-python main.py --dry-run --hours 72   # فقط نمایش، بدون ارسال
-python main.py                        # اجرای واقعی
-# cron روزانه:
-# 13 7 * * * cd /path/job-hunter-bot && /usr/bin/python3 main.py >> bot.log 2>&1
+export TELEGRAM_BOT_TOKEN=xxx
+python main.py search --dry-run --countries italy --sites indeed   # فقط نمایش
+python main.py intro      # پیام معرفی رو پست و پین می‌کنه
+python main.py status     # وضعیت صف
 ```
+
+## اگه دقیقه‌های رایگان گیت‌هاب تموم شد
+ریپوی Private ماهی ۲۰۰۰ دقیقه رایگان داره و این ربات حدود ۱۷۰۰ دقیقه مصرف می‌کنه. اگه کم اومد: یا `posts_per_run` / تعداد نوبت‌ها رو کم کن، یا ریپو رو Public کن (Secretها مخفی می‌مونن).

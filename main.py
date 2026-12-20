@@ -1,26 +1,32 @@
 #!/usr/bin/env python3
 """
-Job Hunter Bot
---------------
-Searches Indeed (per European country) and LinkedIn (Europe) every day for
-internships and jobs that match config.yaml, then sends every NEW match to
-Telegram in one fixed format with Apply buttons.
+Engineering Jobs — Telegram channel bot
+---------------------------------------
+Finds engineering jobs, internships and PhD positions (Italy first, then Europe)
+on Indeed, LinkedIn and your LinkedIn job-alert e-mails, puts every new one in a
+queue, and posts the queue to a Telegram channel a little at a time through the day.
 
-Usage
-  python main.py                        normal daily run
-  python main.py --dry-run              search + print messages, send nothing, remember nothing
-  python main.py --test-telegram        send one test message (checks token / chat id)
-  python main.py --dry-run --countries italy,germany --sites indeed --hours 72
+Commands
+  python main.py search            search all sources, add new jobs to the queue, then post one batch
+  python main.py post              read alert e-mails, add new jobs, post one batch from the queue
+  python main.py intro             post the welcome message to the channel and pin it
+  python main.py status            show queue size and settings
+
+Useful flags
+  --dry-run                        print posts instead of sending; save nothing
+  --countries italy,germany        limit the Indeed countries (testing)
+  --sites indeed                   indeed / linkedin / both (testing)
+  --hours 72                       look further back (testing)
 
 Environment variables
-  TELEGRAM_BOT_TOKEN   token from @BotFather
-  TELEGRAM_CHAT_ID     your chat id (several allowed, comma separated)
-  JOBSPY_PROXIES       optional proxies "user:pass@host:port,host2:port" (helps if LinkedIn blocks)
+  TELEGRAM_BOT_TOKEN     token from @BotFather
+  TELEGRAM_CHANNEL_ID    channel id (-100…) or @username — overrides config.yaml
+  GMAIL_ADDRESS, GMAIL_APP_PASSWORD   optional: read LinkedIn job-alert e-mails
+  JOBSPY_PROXIES         optional proxies "user:pass@host:port,…" (helps if LinkedIn blocks)
 """
 from __future__ import annotations
 
 import argparse
-import csv
 import html
 import json
 import logging
@@ -31,59 +37,72 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 import yaml
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.yaml"
-SEEN_PATH = ROOT / "data" / "seen.json"
+POSTED_PATH = ROOT / "data" / "posted.json"
+QUEUE_PATH = ROOT / "data" / "queue.json"
 
 log = logging.getLogger("jobbot")
 
 # ------------------------------------------------------------------ countries
-# key = Indeed country name (lowercase) -> (Persian name, flag, other spellings seen in locations)
-COUNTRIES: dict[str, tuple[str, str, list[str]]] = {
-    "italy": ("ایتالیا", "🇮🇹", ["italia"]),
-    "germany": ("آلمان", "🇩🇪", ["deutschland"]),
-    "netherlands": ("هلند", "🇳🇱", ["the netherlands", "nederland"]),
-    "belgium": ("بلژیک", "🇧🇪", ["belgië", "belgique"]),
-    "france": ("فرانسه", "🇫🇷", []),
-    "spain": ("اسپانیا", "🇪🇸", ["españa"]),
-    "portugal": ("پرتغال", "🇵🇹", []),
-    "austria": ("اتریش", "🇦🇹", ["österreich"]),
-    "switzerland": ("سوئیس", "🇨🇭", ["schweiz", "suisse", "svizzera"]),
-    "uk": ("بریتانیا", "🇬🇧", ["united kingdom", "england", "scotland", "wales", "northern ireland", "gb"]),
-    "ireland": ("ایرلند", "🇮🇪", []),
-    "denmark": ("دانمارک", "🇩🇰", ["danmark"]),
-    "sweden": ("سوئد", "🇸🇪", ["sverige"]),
-    "norway": ("نروژ", "🇳🇴", ["norge"]),
-    "finland": ("فنلاند", "🇫🇮", ["suomi"]),
-    "luxembourg": ("لوکزامبورگ", "🇱🇺", []),
-    "poland": ("لهستان", "🇵🇱", ["polska"]),
-    "czech republic": ("چک", "🇨🇿", ["czechia"]),
-    "hungary": ("مجارستان", "🇭🇺", []),
-    "greece": ("یونان", "🇬🇷", []),
-    "romania": ("رومانی", "🇷🇴", []),
-    "estonia": ("استونی", "🇪🇪", []),
-    "latvia": ("لتونی", "🇱🇻", []),
-    "lithuania": ("لیتوانی", "🇱🇹", []),
-    "slovenia": ("اسلوونی", "🇸🇮", []),
-    "slovakia": ("اسلواکی", "🇸🇰", []),
-    "croatia": ("کرواسی", "🇭🇷", []),
-    "bulgaria": ("بلغارستان", "🇧🇬", []),
-    "cyprus": ("قبرس", "🇨🇾", []),
-    "malta": ("مالت", "🇲🇹", []),
-    "iceland": ("ایسلند", "🇮🇸", []),
+# key = Indeed country name -> (display name, flag, hashtag, other spellings seen in locations)
+COUNTRIES: dict[str, tuple[str, str, str, list[str]]] = {
+    "italy": ("Italy", "🇮🇹", "Italy", ["italia"]),
+    "germany": ("Germany", "🇩🇪", "Germany", ["deutschland"]),
+    "netherlands": ("Netherlands", "🇳🇱", "Netherlands", ["the netherlands", "nederland"]),
+    "belgium": ("Belgium", "🇧🇪", "Belgium", ["belgië", "belgique"]),
+    "france": ("France", "🇫🇷", "France", []),
+    "spain": ("Spain", "🇪🇸", "Spain", ["españa"]),
+    "portugal": ("Portugal", "🇵🇹", "Portugal", []),
+    "austria": ("Austria", "🇦🇹", "Austria", ["österreich"]),
+    "switzerland": ("Switzerland", "🇨🇭", "Switzerland", ["schweiz", "suisse", "svizzera"]),
+    "uk": ("UK", "🇬🇧", "UK", ["united kingdom", "england", "scotland", "wales", "northern ireland", "gb"]),
+    "ireland": ("Ireland", "🇮🇪", "Ireland", []),
+    "denmark": ("Denmark", "🇩🇰", "Denmark", ["danmark"]),
+    "sweden": ("Sweden", "🇸🇪", "Sweden", ["sverige"]),
+    "norway": ("Norway", "🇳🇴", "Norway", ["norge"]),
+    "finland": ("Finland", "🇫🇮", "Finland", ["suomi"]),
+    "luxembourg": ("Luxembourg", "🇱🇺", "Luxembourg", []),
+    "poland": ("Poland", "🇵🇱", "Poland", ["polska"]),
+    "czech republic": ("Czech Republic", "🇨🇿", "Czechia", ["czechia"]),
+    "hungary": ("Hungary", "🇭🇺", "Hungary", []),
+    "greece": ("Greece", "🇬🇷", "Greece", []),
+    "romania": ("Romania", "🇷🇴", "Romania", []),
+    "estonia": ("Estonia", "🇪🇪", "Estonia", []),
+    "latvia": ("Latvia", "🇱🇻", "Latvia", []),
+    "lithuania": ("Lithuania", "🇱🇹", "Lithuania", []),
+    "slovenia": ("Slovenia", "🇸🇮", "Slovenia", []),
+    "slovakia": ("Slovakia", "🇸🇰", "Slovakia", []),
+    "croatia": ("Croatia", "🇭🇷", "Croatia", []),
+    "bulgaria": ("Bulgaria", "🇧🇬", "Bulgaria", []),
+    "cyprus": ("Cyprus", "🇨🇾", "Cyprus", []),
+    "malta": ("Malta", "🇲🇹", "Malta", []),
+    "iceland": ("Iceland", "🇮🇸", "Iceland", []),
 }
 _COUNTRY_LOOKUP = {k: k for k in COUNTRIES}
-for _k, (_fa, _flag, _aliases) in COUNTRIES.items():
+for _k, (_n, _f, _h, _aliases) in COUNTRIES.items():
     for _a in _aliases:
         _COUNTRY_LOOKUP[_a] = _k
+
+# Italian cities -> Italy (LinkedIn alert e-mails often give only the city)
+ITALIAN_PLACES = {
+    "milan", "milano", "turin", "torino", "rome", "roma", "bologna", "florence", "firenze", "naples", "napoli",
+    "genoa", "genova", "venice", "venezia", "padua", "padova", "verona", "bergamo", "brescia", "parma",
+    "modena", "pisa", "livorno", "trieste", "bari", "palermo", "catania", "trento", "bolzano", "udine",
+    "vicenza", "treviso", "novara", "como", "monza", "varese", "pavia", "cuneo", "asti", "alessandria",
+    "biella", "ivrea", "pordenone", "ancona", "perugia", "pescara", "cagliari", "lecce", "reggio emilia",
+    "piacenza", "cremona", "mantova", "rimini", "ravenna", "ferrara", "lucca", "siena", "arezzo", "viareggio",
+    "sesto san giovanni", "ispra", "vigonza", "dalmine", "levico terme", "belluno", "ivrea", "rivoli",
+    "moncalieri", "collegno", "grugliasco", "settimo torinese", "orbassano", "chivasso", "pinerolo",
+}
 
 
 def country_from_location(location: str) -> str:
@@ -98,6 +117,8 @@ def country_from_location(location: str) -> str:
     for name, key in _COUNTRY_LOOKUP.items():
         if len(name) > 3 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", low):
             return key
+    if parts and (parts[0] in ITALIAN_PLACES or "metropolitan city of" in low or "provincia di" in low):
+        return "italy"
     return ""
 
 
@@ -122,8 +143,10 @@ INTERNSHIP_RE = word_regex(
      "graduate program", "placement", "thesis", "masterarbeit", "abschlussarbeit", "tesi", "afstudeerstage"],
     prefix=False,
 )
-PHD_RE = word_regex(["phd", "ph.d", "ph.d.", "doctoral", "doctorate", "doktorand", "doktorandin", "dottorato"], prefix=False)
-JUNIOR_RE = word_regex(["junior", "jr", "jr.", "graduate", "entry level", "entry-level", "neolaureato", "neolaureata"], prefix=False)
+PHD_RE = word_regex(["phd", "ph.d", "ph.d.", "doctoral", "doctorate", "doktorand", "doktorandin", "dottorato",
+                     "postdoc", "postdoctoral", "post-doc", "research fellow", "assegno di ricerca"], prefix=False)
+JUNIOR_RE = word_regex(["junior", "jr", "jr.", "graduate", "entry level", "entry-level", "neolaureato",
+                        "neolaureata", "neolaureati"], prefix=False)
 
 STOPWORDS = {
     "en": "the and with for you our will are this your team experience work have from".split(),
@@ -136,50 +159,22 @@ STOPWORDS = {
     "pl": "oraz się dla jest doświadczenie lub nas oferujemy".split(),
     "nordic": "och att för med som är vi til og af det har".split(),
 }
-LANG_FA = {
-    "en": "انگلیسی", "de": "آلمانی", "fr": "فرانسوی", "it": "ایتالیایی", "es": "اسپانیایی",
-    "nl": "هلندی", "pt": "پرتغالی", "pl": "لهستانی", "nordic": "اسکاندیناوی", "unknown": "نامشخص",
-}
+LANG_NAME = {"en": "English", "de": "German", "fr": "French", "it": "Italian", "es": "Spanish", "nl": "Dutch",
+             "pt": "Portuguese", "pl": "Polish", "nordic": "Scandinavian", "unknown": ""}
 _TOKEN_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+_STOP_SETS = {lang: set(words) for lang, words in STOPWORDS.items()}
 
 
 def detect_language(text: str) -> str:
     if not text or len(text) < 300:
         return "unknown"
-    tokens = _TOKEN_RE.findall(text.lower())
     scores = {lang: 0 for lang in STOPWORDS}
-    sets = {lang: set(words) for lang, words in STOPWORDS.items()}
-    for t in tokens:
-        for lang, s in sets.items():
+    for t in _TOKEN_RE.findall(text.lower()):
+        for lang, s in _STOP_SETS.items():
             if t in s:
                 scores[lang] += 1
     best = max(scores, key=scores.get)
     return best if scores[best] >= 8 else "unknown"
-
-
-REQ_LANGS = {
-    "german": "آلمانی", "dutch": "هلندی", "french": "فرانسوی", "italian": "ایتالیایی", "spanish": "اسپانیایی",
-    "portuguese": "پرتغالی", "swedish": "سوئدی", "danish": "دانمارکی", "norwegian": "نروژی",
-    "finnish": "فنلاندی", "polish": "لهستانی", "czech": "چکی",
-}
-_REQ_PATTERNS = []
-for _en, _fa in REQ_LANGS.items():
-    _REQ_PATTERNS.append((_fa, re.compile(
-        rf"(?:fluent(?:ly)?(?: in)?|fluency in|native|business[- ]level|proficient(?: in)?|proficiency in|"
-        rf"excellent|very good|good|strong|working)\s+(?:command of\s+|knowledge of\s+|skills in\s+)?"
-        rf"(?:the\s+)?(?:english and\s+)?{_en}"
-        rf"|{_en}\s+(?:language\s+)?(?:skills\s+)?(?:\(?\s*(?:c1|c2|b2)\b|(?:is\s+)?(?:required|mandatory|"
-        rf"a must|essential)|at\s+(?:c1|c2|b2))", re.I)))
-
-
-def required_languages(description: str) -> list[str]:
-    if not description:
-        return []
-    found = []
-    for fa, pat in _REQ_PATTERNS:
-        if pat.search(description) and fa not in found:
-            found.append(fa)
-    return found
 
 
 def clean(v) -> str:
@@ -217,14 +212,16 @@ class Job:
     kind: str = "job"          # internship | phd | job
     junior: bool = False
     lang: str = "unknown"
-    req_langs: list[str] = field(default_factory=list)
+    queued: str = ""
 
     @property
     def tc_key(self) -> str:
         return "tc:" + norm_key(self.title, self.company)
 
-
-INTERVAL_FA = {"yearly": "سالانه", "monthly": "ماهانه", "weekly": "هفتگی", "daily": "روزانه", "hourly": "ساعتی"}
+    def to_queue(self) -> dict:
+        d = asdict(self)
+        d["description"] = ""  # keep the queue file small
+        return d
 
 
 def salary_text(row: dict) -> str:
@@ -241,8 +238,9 @@ def salary_text(row: dict) -> str:
             return x
 
     amount = f"{fmt(lo)}–{fmt(hi)}" if lo and hi and lo != hi else fmt(lo or hi)
-    interval = INTERVAL_FA.get(clean(row.get("interval")).lower(), "")
-    return f"{sym}{amount}" + (f" ({interval})" if interval else "")
+    interval = {"yearly": "year", "monthly": "month", "weekly": "week", "daily": "day",
+                "hourly": "hour"}.get(clean(row.get("interval")).lower(), "")
+    return f"{sym}{amount}" + (f" / {interval}" if interval else "")
 
 
 def row_to_job(row: dict, site: str, country_hint: str) -> Job | None:
@@ -258,7 +256,7 @@ def row_to_job(row: dict, site: str, country_hint: str) -> Job | None:
     return Job(
         id=clean(row.get("id")) or norm_key(site, url),
         site=site,
-        title=title,
+        title=re.sub(r"\s+", " ", title),
         company=clean(row.get("company")) or "—",
         location=location,
         country=country,
@@ -274,27 +272,26 @@ def row_to_job(row: dict, site: str, country_hint: str) -> Job | None:
 # ------------------------------------------------------------------ classification
 class Classifier:
     def __init__(self, cfg: dict):
-        self.categories = []
-        for key, c in (cfg.get("categories") or {}).items():
-            rx = word_regex(c.get("title_keywords", []), prefix=True)
+        self.fields = []
+        for key, f in (cfg.get("fields") or {}).items():
+            rx = word_regex(f.get("title_keywords", []), prefix=True)
             if rx:
-                self.categories.append((key, c.get("label", key), rx))
+                self.fields.append((key, rx))
+        self.info = cfg.get("fields") or {}
         self.exclude = word_regex(cfg.get("exclude_title_keywords", []), prefix=False)
         self.allowed_langs = set(cfg.get("allowed_posting_languages") or [])
-        self.include_phd = bool(cfg.get("include_phd", True))
-        self.labels = {k: lbl for k, lbl, _ in self.categories}
 
     def classify(self, job: Job, raw_job_type: str = "") -> str | None:
         """Fill category/kind/lang on the job. Returns a drop reason, or None if kept."""
         t = job.title.lower()
         if self.exclude and self.exclude.search(t):
             return "excluded_title"
-        for key, _lbl, rx in self.categories:
+        for key, rx in self.fields:
             if rx.search(t):
                 job.category = key
                 break
         else:
-            return "no_category"
+            return "no_field"
         if PHD_RE.search(t):
             job.kind = "phd"
         elif INTERNSHIP_RE.search(t) or "internship" in raw_job_type.lower():
@@ -302,12 +299,9 @@ class Classifier:
         else:
             job.kind = "job"
             job.junior = bool(JUNIOR_RE.search(t))
-        if job.kind == "phd" and not self.include_phd:
-            return "phd_disabled"
         job.lang = detect_language(job.title + "\n" + job.description)
         if self.allowed_langs and job.lang not in self.allowed_langs:
             return "posting_language"
-        job.req_langs = required_languages(job.description)
         return None
 
 
@@ -322,7 +316,7 @@ class Scraper:
         self.errors: dict[str, int] = {"indeed": 0, "linkedin": 0}
         self.calls: dict[str, int] = {"indeed": 0, "linkedin": 0}
         self.linkedin_blocked = False
-        self.deadline = time.time() + 60 * float(cfg.get("max_search_minutes", 12))
+        self.deadline = time.time() + 60 * float(cfg.get("max_search_minutes", 15))
 
     def out_of_time(self) -> bool:
         return time.time() > self.deadline
@@ -332,7 +326,7 @@ class Scraper:
             return list(self.rows)
 
     def _scrape(self, **kwargs):
-        from jobspy import scrape_jobs  # imported lazily so --test-telegram works without it
+        from jobspy import scrape_jobs  # imported lazily: posting runs don't need it
 
         if self.proxies:
             kwargs["proxies"] = self.proxies
@@ -351,24 +345,31 @@ class Scraper:
             self.rows.extend((r, site, country_hint) for r in recs)
         return len(recs)
 
-    def run_indeed(self, countries: list[str]):
+    def _indeed_country(self, country: str):
         scfg = self.cfg["sites"]["indeed"]
-        extra = self.cfg.get("extra_queries") or {}
-        for country in countries:
-            for q in list(self.cfg["queries"]) + list(extra.get(country, [])):
-                if self.out_of_time():
-                    log.warning("indeed: time budget used up — stopping")
-                    return
+        extra = (self.cfg.get("extra_queries") or {}).get(country, [])
+        for q in list(self.cfg["queries"]) + list(extra):
+            if self.out_of_time():
+                return
+            with self.lock:
                 self.calls["indeed"] += 1
-                df, err = self._scrape(site_name=["indeed"], search_term=q, country_indeed=country,
-                                       results_wanted=scfg.get("results_per_query", 40), hours_old=self.hours)
-                n = self._add(df, "indeed", country)
-                if err:
+            df, err = self._scrape(site_name=["indeed"], search_term=q, country_indeed=country,
+                                   results_wanted=scfg.get("results_per_query", 50), hours_old=self.hours)
+            n = self._add(df, "indeed", country)
+            if err:
+                with self.lock:
                     self.errors["indeed"] += 1
-                    log.warning("indeed %-14s | %s | %s", country, q[:45], err[:160])
-                else:
-                    log.info("indeed %-14s | %3d | %s", country, n, q[:60])
-                time.sleep(scfg.get("delay_seconds", 1.5) + random.uniform(0, 1))
+                log.warning("indeed %-14s | %s | %s", country, q[:45], err[:160])
+            else:
+                log.info("indeed %-14s | %3d | %s", country, n, q[:60])
+            time.sleep(scfg.get("delay_seconds", 1.0) + random.uniform(0, 1))
+
+    def run_indeed(self, countries: list[str]):
+        workers = int(self.cfg["sites"]["indeed"].get("workers", 3))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(self._indeed_country, countries))
+        if self.out_of_time():
+            log.warning("indeed: time budget used up")
 
     def run_linkedin(self):
         scfg = self.cfg["sites"]["linkedin"]
@@ -385,7 +386,7 @@ class Scraper:
                     log.warning("linkedin: blocked %d times — stopping LinkedIn for today", blocks)
                     return
                 kwargs = dict(site_name=["linkedin"], search_term=q, location=loc,
-                              results_wanted=scfg.get("results_per_query", 40), hours_old=self.hours,
+                              results_wanted=scfg.get("results_per_query", 50), hours_old=self.hours,
                               fetch_description=bool(scfg.get("fetch_description", False)))
                 self.calls["linkedin"] += 1
                 df, err = self._scrape(**kwargs)
@@ -413,13 +414,11 @@ class Scraper:
         for f in futures:
             try:
                 f.result(timeout=max(5, self.deadline - time.time()) + 90)
-            except Exception as e:  # a hung or crashed search must never block the daily report
+            except Exception as e:  # a hung or crashed search must never block posting
                 log.warning("search thread stopped waiting: %s", type(e).__name__)
         ex.shutdown(wait=False, cancel_futures=True)
-        # LinkedIn returned nothing at all and had errors -> treat as blocked
         if self.calls["linkedin"] and self.errors["linkedin"] >= self.calls["linkedin"]:
             self.linkedin_blocked = True
-
 
 
 # ------------------------------------------------------------------ e-mail (LinkedIn job alerts)
@@ -453,12 +452,11 @@ def parse_linkedin_email(text: str, received: str = "") -> list[dict]:
                     clean_lines.append(b)
             if len(clean_lines) >= 2:
                 last = clean_lines[-3:] if len(clean_lines) >= 3 else clean_lines + [""]
-                title, company, location = last[0], last[1], last[2]
                 rows.append({
                     "id": f"li-{job_id}",
-                    "title": html.unescape(title),
-                    "company": html.unescape(company),
-                    "location": html.unescape(location),
+                    "title": html.unescape(last[0]),
+                    "company": html.unescape(last[1]),
+                    "location": html.unescape(last[2]),
                     "job_url": f"https://www.linkedin.com/jobs/view/{job_id}/",
                     "date_posted": received,
                     "salary_text": salary,
@@ -474,7 +472,7 @@ def parse_linkedin_email(text: str, received: str = "") -> list[dict]:
 
 
 def fetch_mail_rows(cfg: dict) -> tuple[list[tuple[dict, str, str]], str]:
-    """Read recent LinkedIn alert e-mails over IMAP. Returns (rows, error)."""
+    """Read recent LinkedIn alert e-mails over IMAP (read-only). Returns (rows, error)."""
     import email
     import imaplib
     from email.utils import parsedate_to_datetime
@@ -519,53 +517,77 @@ def fetch_mail_rows(cfg: dict) -> tuple[list[tuple[dict, str, str]], str]:
     return rows, ""
 
 
-# ------------------------------------------------------------------ seen store
-class SeenStore:
-    def __init__(self, path: Path, keep_days: int):
-        self.path = path
+# ------------------------------------------------------------------ storage
+def _load_json(path: Path, default):
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            log.warning("%s is corrupted — starting fresh", path.name)
+    return default
+
+
+class Store:
+    """posted.json = jobs already posted (or skipped) ; queue.json = jobs waiting to be posted."""
+
+    def __init__(self, keep_days: int, queue_max_days: int):
         self.keep_days = keep_days
-        self.data: dict[str, str] = {}
-        if path.exists():
-            try:
-                self.data = json.loads(path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                log.warning("seen.json is corrupted — starting fresh")
+        self.queue_max_days = queue_max_days
+        self.posted: dict[str, str] = _load_json(POSTED_PATH, {})
+        self.queue: list[dict] = _load_json(QUEUE_PATH, [])
+        self._queued_keys = set()
+        for q in self.queue:
+            self._queued_keys.update((q["id"], "tc:" + norm_key(q["title"], q["company"])))
 
-    def has(self, job: Job) -> bool:
-        return job.id in self.data or job.tc_key in self.data
+    def known(self, job: Job) -> bool:
+        return (job.id in self.posted or job.tc_key in self.posted
+                or job.id in self._queued_keys or job.tc_key in self._queued_keys)
 
-    def add(self, job: Job):
-        today = date.today().isoformat()
-        self.data[job.id] = today
-        self.data[job.tc_key] = today
+    def enqueue(self, job: Job, today: str):
+        job.queued = today
+        self.queue.append(job.to_queue())
+        self._queued_keys.update((job.id, job.tc_key))
+
+    def mark_posted(self, job: Job, today: str):
+        self.posted[job.id] = today
+        self.posted[job.tc_key] = today
+
+    def drop_old(self, today: str) -> int:
+        cutoff = (date.fromisoformat(today) - timedelta(days=self.queue_max_days)).isoformat()
+        before = len(self.queue)
+        self.queue = [q for q in self.queue if q.get("queued", today) >= cutoff]
+        return before - len(self.queue)
 
     def save(self):
         cutoff = (date.today() - timedelta(days=self.keep_days)).isoformat()
-        self.data = {k: v for k, v in self.data.items() if v >= cutoff}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=0, sort_keys=True), encoding="utf-8")
+        self.posted = {k: v for k, v in self.posted.items() if v >= cutoff}
+        POSTED_PATH.parent.mkdir(parents=True, exist_ok=True)
+        POSTED_PATH.write_text(json.dumps(self.posted, ensure_ascii=False, indent=0, sort_keys=True), encoding="utf-8")
+        QUEUE_PATH.write_text(json.dumps(self.queue, ensure_ascii=False, indent=0), encoding="utf-8")
 
 
 # ------------------------------------------------------------------ telegram
 class Telegram:
     API = "https://api.telegram.org/bot{token}/{method}"
 
-    def __init__(self, token: str, chat_ids: list[str], dry_run: bool):
+    def __init__(self, token: str, chat_id: str, dry_run: bool, interval: float = 3.5):
         self.token = token
-        self.chat_ids = chat_ids
+        self.chat_id = chat_id
         self.dry_run = dry_run
+        self.interval = interval
 
-    def _call(self, method: str, json_body=None, data=None, files=None) -> dict | None:
+    def _call(self, method: str, body: dict) -> dict | None:
         url = self.API.format(token=self.token, method=method)
-        for attempt in range(5):
+        for attempt in range(6):
             try:
-                r = requests.post(url, json=json_body, data=data, files=files, timeout=40)
+                r = requests.post(url, json=body, timeout=40)
             except requests.RequestException as e:
                 log.warning("telegram %s network error: %s", method, e)
                 time.sleep(3 * (attempt + 1))
                 continue
             if r.status_code == 429:
                 wait = (r.json().get("parameters") or {}).get("retry_after", 5)
+                log.info("telegram rate limit — waiting %s s", wait)
                 time.sleep(int(wait) + 1)
                 continue
             if not r.ok:
@@ -574,185 +596,144 @@ class Telegram:
             return r.json()
         return None
 
-    def send(self, text: str, buttons: list[tuple[str, str]] | None = None):
+    def send(self, text: str, buttons: list[tuple[str, str]] | None = None) -> dict | None:
         if self.dry_run:
             print("\n" + text + ("\n" + "  ".join(f"[{t}] -> {u}" for t, u in buttons) if buttons else ""))
-            return
-        for chat in self.chat_ids:
-            body = {"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
-            if buttons:
-                body["reply_markup"] = {"inline_keyboard": [[{"text": t, "url": u} for t, u in buttons]]}
-            res = self._call("sendMessage", json_body=body)
-            if res and not res.get("ok") and buttons:  # e.g. a URL Telegram dislikes -> resend without buttons
-                body.pop("reply_markup", None)
-                self._call("sendMessage", json_body=body)
-            time.sleep(1.1)
+            return {"ok": True, "result": {"message_id": 0}}
+        body = {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
+                "link_preview_options": {"is_disabled": True}}
+        if buttons:
+            body["reply_markup"] = {"inline_keyboard": [[{"text": t, "url": u} for t, u in buttons]]}
+        res = self._call("sendMessage", body)
+        if res and not res.get("ok") and buttons:  # a URL Telegram dislikes -> resend without buttons
+            body.pop("reply_markup", None)
+            res = self._call("sendMessage", body)
+        time.sleep(self.interval)
+        return res
 
-    def send_file(self, path: Path, caption: str):
-        if self.dry_run:
-            print(f"\n[file] {path.name} — {caption}")
-            return
-        for chat in self.chat_ids:
-            with open(path, "rb") as fh:
-                self._call("sendDocument", data={"chat_id": chat, "caption": caption, "parse_mode": "HTML"},
-                           files={"document": (path.name, fh, "text/csv")})
-            time.sleep(1.1)
+    def pin(self, message_id: int):
+        if not self.dry_run:
+            self._call("pinChatMessage", {"chat_id": self.chat_id, "message_id": message_id,
+                                          "disable_notification": True})
 
 
 # ------------------------------------------------------------------ formatting
-KIND_FA = {"internship": ("🎓", "کارآموزی"), "phd": ("📚", "PhD"), "job": ("💼", "کار")}
-SITE_FA = {"indeed": "Indeed", "linkedin": "LinkedIn", "linkedin_mail": "LinkedIn (ایمیل)"}
-LINE = "━━━━━━━━━━━━━━━"
+KIND = {"internship": ("🎓", "Internship", "Internship"), "phd": ("📚", "PhD / Research", "PhD"),
+        "job": ("💼", "Job", "Job")}
+SITE_NAME = {"indeed": "Indeed", "linkedin": "LinkedIn", "linkedin_mail": "LinkedIn"}
+DIVIDER = "━━━━━━━━━━━━━━━"
 
 
 def e(s: str) -> str:
     return html.escape(s or "", quote=False)
 
 
-def country_text(key: str) -> str:
-    if key in COUNTRIES:
-        fa, flag, _ = COUNTRIES[key]
-        return f"{flag} {fa}"
-    return ""
+def nice_date(iso: str) -> str:
+    try:
+        return date.fromisoformat(iso[:10]).strftime("%d %b %Y")
+    except ValueError:
+        return iso
 
 
-def format_job(job: Job, labels: dict[str, str]) -> tuple[str, list[tuple[str, str]]]:
-    emoji, kind = KIND_FA[job.kind]
+def format_post(job: Job, fields: dict) -> tuple[str, list[tuple[str, str]]]:
+    f = fields.get(job.category, {})
+    k_emoji, k_label, k_tag = KIND[job.kind]
     if job.kind == "job" and job.junior:
-        kind += " (جونیور)"
+        k_label += " · Junior"
     loc = job.location
-    ctext = country_text(job.country)
-    lines = [
-        f"{emoji} <b>{kind}</b>  |  {e(labels.get(job.category, job.category))}",
-        LINE,
-        f"📌 <b>عنوان:</b> {e(job.title)}",
-        f"🏢 <b>شرکت:</b> {e(job.company)}",
-        f"📍 <b>محل:</b> {e(loc)}" + (f"  {ctext}" if ctext else ""),
-    ]
-    if job.is_remote:
-        lines.append("🏠 <b>دورکاری:</b> بله")
-    if job.lang != "unknown":
-        lines.append(f"🗣 <b>زبان آگهی:</b> {LANG_FA.get(job.lang, job.lang)}")
-    if job.req_langs:
-        lines.append(f"⚠️ <b>زبان لازم (احتمالی):</b> {'، '.join(job.req_langs)}")
-    if job.salary:
-        lines.append(f"💶 <b>حقوق:</b> {e(job.salary)}")
-    date_label = "تاریخ ایمیل" if job.site == "linkedin_mail" else "تاریخ انتشار"
-    lines.append(f"📅 <b>{date_label}:</b> {e(job.date_posted) or '—'}")
-    lines.append(f"🔎 <b>منبع:</b> {SITE_FA.get(job.site, job.site)}")
+    if job.country in COUNTRIES:
+        name, flag, _, _ = COUNTRIES[job.country]
+        if name.lower() not in loc.lower() and not (job.country == "uk" and "uk" in loc.lower()):
+            loc = f"{loc}, {name}" if loc else name
+        loc = f"{loc} {flag}"
     apply_url = job.url_direct if job.url_direct.startswith("http") else job.url
-    lines.append(f'🔗 <b>لینک اپلای:</b> <a href="{html.escape(apply_url, quote=True)}">باز کردن</a>')
 
-    buttons = [("✅ اپلای", apply_url)]
+    blocks = [
+        f"{f.get('emoji', '🔧')} <b>{e(f.get('label', job.category).upper())}</b>\n{k_emoji} {k_label}",
+        f"📌 <b>{e(job.title)}</b>",
+        f"🏢 {e(job.company)}",
+        f"📍 {e(loc) or '—'}",
+    ]
+    if job.lang != "unknown":
+        blocks.append(f"🗣 Language: {LANG_NAME.get(job.lang, job.lang)}")
+    if job.salary:
+        blocks.append(f"💶 Salary: {e(job.salary)}")
+    if job.is_remote:
+        blocks.append("🏠 Remote")
+    if job.date_posted:
+        blocks.append(f"📅 Posted: {nice_date(job.date_posted)}")
+    blocks.append(f'🔗 <a href="{html.escape(apply_url, quote=True)}"><b>APPLY HERE</b></a>')
+
+    tags = [f"#{f.get('hashtag', job.category)}", f"#{k_tag}"]
+    if job.country in COUNTRIES:
+        tags.append(f"#{COUNTRIES[job.country][2]}")
+    if job.is_remote:
+        tags.append("#Remote")
+    blocks.append(" ".join(tags) + "\n" + DIVIDER)
+
+    buttons = [("✅ Apply now", apply_url)]
     if apply_url != job.url and job.url.startswith("http"):
-        buttons.append((f"🔎 آگهی در {SITE_FA.get(job.site, job.site)}", job.url))
-    return "\n".join(lines), buttons
+        buttons.append((f"🔎 View on {SITE_NAME.get(job.site, job.site)}", job.url))
+    return "\n\n".join(blocks), buttons
 
 
-def format_summary(jobs: list[Job], labels: dict[str, str], today: str, notes: list[str],
-                   title: str = "📬 <b>گزارش روزانه فرصت‌های شغلی</b>") -> str:
-    lines = [title, f"📅 {today}", LINE]
-    if not jobs:
-        lines.append("امروز فرصت جدیدی پیدا نشد. 🙂")
-    else:
-        kinds = {k: sum(1 for j in jobs if j.kind == k) for k in KIND_FA}
-        lines.append(f"🆕 <b>فرصت جدید:</b> {len(jobs)}")
-        lines.append(" | ".join(f"{KIND_FA[k][0]} {KIND_FA[k][1]}: {n}" for k, n in kinds.items() if n))
-        lines.append("")
-        for key, label in labels.items():
-            n = sum(1 for j in jobs if j.category == key)
-            if n:
-                lines.append(f"{e(label)}: {n}")
-        by_country: dict[str, int] = {}
-        for j in jobs:
-            by_country[j.country or "?"] = by_country.get(j.country or "?", 0) + 1
-        top = [(c, n) for c, n in sorted(by_country.items(), key=lambda kv: -kv[1]) if c in COUNTRIES]
-        if top:
-            lines.append("")
-            lines.append("🗺 " + " · ".join(f"{COUNTRIES[c][1]} {n}" for c, n in top))
-    if notes:
-        lines.append(LINE)
-        lines.extend(notes)
+def format_intro(cfg: dict) -> str:
+    ch = cfg.get("channel") or {}
+    lines = [
+        f"👷 <b>{e(ch.get('name', 'Engineering Jobs')).upper()}</b>",
+        "",
+        "Fresh <b>engineering jobs, internships and PhD positions</b> in Italy 🇮🇹 and across Europe 🇪🇺 "
+        "— posted every day.",
+        "",
+        "Made for engineering students and graduates: Bachelor's, Master's and PhD.",
+        "",
+        "📂 <b>Fields we cover</b>",
+    ]
+    fields = cfg.get("fields") or {}
+    order = [k for k in (ch.get("intro_order") or []) if k in fields] + \
+            [k for k in fields if k not in (ch.get("intro_order") or [])]
+    for f in (fields[k] for k in order):
+        lines.append(f"{f.get('emoji', '🔧')} {e(f.get('label', ''))} — #{f.get('hashtag', '')}")
+    lines += [
+        "",
+        "🎓 #Internship    💼 #Job    📚 #PhD",
+        "",
+        "🔎 Tap a hashtag to see only your field.",
+        "🔔 Turn on notifications so you never miss a deadline.",
+        "",
+        DIVIDER,
+    ]
     return "\n".join(lines)
 
 
-def write_csv(jobs: list[Job], labels: dict[str, str], path: Path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
-        w = csv.writer(fh)
-        w.writerow(["Type", "Category", "Title", "Company", "Location", "Country", "Posting language",
-                    "Language required", "Salary", "Posted", "Source", "Apply link", "Job page"])
-        for j in jobs:
-            w.writerow([KIND_FA[j.kind][1], labels.get(j.category, j.category), j.title, j.company, j.location,
-                        j.country, j.lang, " / ".join(j.req_langs), j.salary, j.date_posted, j.site,
-                        j.url_direct or j.url, j.url])
-
-
-# ------------------------------------------------------------------ main
-def load_config() -> dict:
-    with open(CONFIG_PATH, encoding="utf-8") as fh:
-        return yaml.safe_load(fh)
-
-
-def sort_jobs(jobs: list[Job], priority: list[str]) -> list[Job]:
+# ------------------------------------------------------------------ queue logic
+def pick_batch(queue: list[dict], n: int, field_order: list[str], priority: list[str]) -> list[dict]:
+    """Take up to n jobs: internships first, priority countries first, newest first,
+    and mix the fields so the channel isn't 20 software posts in a row."""
     kind_order = {"internship": 0, "job": 1, "phd": 2}
     prio = {c: i for i, c in enumerate(priority)}
 
-    def key(j: Job):
-        return (kind_order.get(j.kind, 9), prio.get(j.country, len(prio)), j.category,
-                "".join(chr(255 - ord(c)) for c in (j.date_posted or "0000-00-00")))  # newest first
+    def key(q):
+        return (kind_order.get(q.get("kind"), 9), prio.get(q.get("country"), len(prio)),
+                "".join(chr(255 - ord(c)) for c in (q.get("date_posted") or "0000-00-00")))
 
-    return sorted(jobs, key=key)
+    buckets: dict[str, list[dict]] = {}
+    for q in sorted(queue, key=key):
+        buckets.setdefault(q.get("category", ""), []).append(q)
+    order = [f for f in field_order if f in buckets] + [f for f in buckets if f not in field_order]
+    batch: list[dict] = []
+    while len(batch) < n and any(buckets.get(f) for f in order):
+        for f in order:
+            if buckets.get(f) and len(batch) < n:
+                batch.append(buckets[f].pop(0))
+    return batch
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Daily European job hunter -> Telegram")
-    ap.add_argument("--dry-run", action="store_true", help="print messages, send nothing, remember nothing")
-    ap.add_argument("--test-telegram", action="store_true", help="send one test message and exit")
-    ap.add_argument("--countries", help="comma list to override indeed_countries (for testing)")
-    ap.add_argument("--sites", default="indeed,linkedin", help="comma list: indeed,linkedin")
-    ap.add_argument("--hours", type=int, help="override hours_old")
-    ap.add_argument("--mail-only", action="store_true", help="only read LinkedIn alert e-mails (quick run)")
-    args = ap.parse_args()
-
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
-    cfg = load_config()
-
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_ids = [c.strip() for c in os.environ.get("TELEGRAM_CHAT_ID", "").split(",") if c.strip()]
-    if not args.dry_run and (not token or not chat_ids):
-        log.error("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (or use --dry-run)")
-        return 2
-    tg = Telegram(token, chat_ids, dry_run=args.dry_run)
-
-    if args.test_telegram:
-        tg.send("✅ ربات جاب‌یاب وصل شد! از فردا هر روز فرصت‌های جدید اینجا میاد.",
-                [("نمونه دکمه اپلای", "https://www.indeed.com")])
-        return 0
-
-    hours = args.hours or int(cfg.get("hours_old", 26))
-    countries = [c.strip().lower() for c in (args.countries.split(",") if args.countries else cfg["indeed_countries"])]
-    sites = [s.strip().lower() for s in args.sites.split(",")]
-    proxies = [p.strip() for p in os.environ.get("JOBSPY_PROXIES", "").split(",") if p.strip()] or None
-
-    t0 = time.time()
-    scraper = Scraper(cfg, hours, proxies)
-    if not args.mail_only:
-        scraper.run(sites, countries)
-        log.info("raw rows: %d (calls indeed=%d linkedin=%d, errors %s) in %.0fs",
-                 len(scraper.rows), scraper.calls["indeed"], scraper.calls["linkedin"], scraper.errors,
-                 time.time() - t0)
-    mail_rows, mail_err = fetch_mail_rows(cfg)
-    if mail_err:
-        log.warning("mail: %s", mail_err[:200])
-    log.info("mail: %d jobs found in alert e-mails", len(mail_rows))
-
-    clf = Classifier(cfg)
-    seen = SeenStore(SEEN_PATH, int(cfg.get("seen_keep_days", 60)))
+def collect(rows, clf: Classifier, store: Store, today: str) -> tuple[list[Job], dict[str, int]]:
     drops: dict[str, int] = {}
-    kept: list[Job] = []
+    new: list[Job] = []
     batch_keys: set[str] = set()
-    for row, site, hint in mail_rows + scraper.snapshot():  # e-mail first: it carries the cleanest links
+    for row, site, hint in rows:
         job = row_to_job(row, site, hint)
         if job is None:
             drops["broken"] = drops.get("broken", 0) + 1
@@ -762,56 +743,114 @@ def main() -> int:
             continue
         batch_keys.update((job.id, job.tc_key))
         reason = clf.classify(job, clean(row.get("job_type")))
-        if reason in ("no_category", "posting_language") and site == "linkedin_mail" \
-                and not (cfg.get("mail") or {}).get("apply_filters", True):
-            reason = None  # your own LinkedIn alerts: keep everything if filters are switched off
-            job.category = job.category or "mail"
-        if reason is None and seen.has(job):
-            reason = "already_sent"
+        if reason is None and store.known(job):
+            reason = "already_known"
         if reason:
             drops[reason] = drops.get(reason, 0) + 1
             continue
-        kept.append(job)
-    log.info("kept %d | dropped %s", len(kept), drops)
+        new.append(job)
+    return new, drops
 
-    jobs = sort_jobs(kept, [c.lower() for c in cfg.get("priority_countries", [])])
-    today = datetime.now(ZoneInfo(cfg.get("timezone", "Europe/Rome"))).strftime("%Y-%m-%d")
-    max_msgs = int(cfg.get("max_messages", 40))
 
-    notes = []
-    if mail_err and mail_err != "no_credentials":
-        notes.append("⚠️ ایمیل‌ها خونده نشد (رمز Gmail یا دسترسی رو چک کن).")
-    if scraper.linkedin_blocked:
-        notes.append("⚠️ لینکدین امروز محدودیت گذاشت؛ ممکنه بخشی از آگهی‌هاش نیومده باشه.")
-    if scraper.calls["indeed"] and scraper.errors["indeed"] >= scraper.calls["indeed"]:
-        notes.append("⚠️ ایندید امروز جواب نداد.")
-    overflow = len(jobs) > max_msgs
-    if overflow:
-        notes.append(f"📎 {max_msgs} مورد اول همین پایینه؛ لیست کامل هر {len(jobs)} مورد تو فایل CSV پیوست.")
+# ------------------------------------------------------------------ main
+def load_config() -> dict:
+    with open(CONFIG_PATH, encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
 
-    if args.mail_only:
-        if jobs or notes:  # quick e-mail checks stay silent when there's nothing new
-            tg.send(format_summary(jobs, clf.labels, today, notes, title="📧 <b>آگهی‌های جدید از ایمیل‌های لینکدین</b>"))
-    elif jobs or cfg.get("send_empty_report", True) or notes:
-        tg.send(format_summary(jobs, clf.labels, today, notes))
 
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Engineering Jobs — Telegram channel bot")
+    ap.add_argument("command", nargs="?", default="post", choices=["search", "post", "intro", "status"])
+    ap.add_argument("--dry-run", action="store_true", help="print posts, send nothing, save nothing")
+    ap.add_argument("--countries", help="comma list to override indeed_countries (testing)")
+    ap.add_argument("--sites", default="indeed,linkedin", help="comma list: indeed,linkedin")
+    ap.add_argument("--hours", type=int, help="override hours_old")
+    ap.add_argument("--max-posts", type=int, help="override posts_per_run")
+    args = ap.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    cfg = load_config()
+    ch = cfg.get("channel") or {}
+    tz = ZoneInfo(cfg.get("timezone", "Europe/Rome"))
+    today = datetime.now(tz).strftime("%Y-%m-%d")
+
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    channel_id = os.environ.get("TELEGRAM_CHANNEL_ID", "").strip() or str(ch.get("id") or "").strip()
+    can_post = bool(token and channel_id) or args.dry_run
+    tg = Telegram(token, channel_id, dry_run=args.dry_run, interval=float(ch.get("post_interval_seconds", 3.5)))
+    store = Store(int(cfg.get("posted_keep_days", 60)), int(ch.get("queue_max_days", 3)))
+    fields = cfg.get("fields") or {}
+
+    if args.command == "status":
+        by = {}
+        for q in store.queue:
+            by[q.get("category")] = by.get(q.get("category"), 0) + 1
+        print(f"channel: {channel_id or '(not set)'} | queue: {len(store.queue)} | posted keys: {len(store.posted)}")
+        print(by)
+        return 0
+
+    if args.command == "intro":
+        if not can_post:
+            log.error("Set TELEGRAM_BOT_TOKEN and the channel id first")
+            return 2
+        res = tg.send(format_intro(cfg))
+        if res and res.get("ok"):
+            tg.pin(res["result"]["message_id"])
+            log.info("intro posted and pinned")
+        return 0
+
+    t0 = time.time()
+    clf = Classifier(cfg)
+    rows: list[tuple[dict, str, str]] = []
+
+    if args.command == "search":
+        hours = args.hours or int(cfg.get("hours_old", 26))
+        countries = [c.strip().lower() for c in
+                     (args.countries.split(",") if args.countries else cfg["indeed_countries"])]
+        sites = [s.strip().lower() for s in args.sites.split(",")]
+        proxies = [p.strip() for p in os.environ.get("JOBSPY_PROXIES", "").split(",") if p.strip()] or None
+        scraper = Scraper(cfg, hours, proxies)
+        scraper.run(sites, countries)
+        rows += scraper.snapshot()
+        log.info("search rows: %d (calls indeed=%d linkedin=%d, errors %s) in %.0fs",
+                 len(rows), scraper.calls["indeed"], scraper.calls["linkedin"], scraper.errors, time.time() - t0)
+
+    mail_rows, mail_err = fetch_mail_rows(cfg)
+    if mail_err:
+        log.warning("mail: %s", mail_err[:200])
+    log.info("mail: %d jobs found in alert e-mails", len(mail_rows))
+
+    new, drops = collect(mail_rows + rows, clf, store, today)  # e-mail first: cleanest links
+    for job in new:
+        store.enqueue(job, today)
+    dropped_old = store.drop_old(today)
+    log.info("new in queue: %d | dropped %s | expired from queue: %d | queue now: %d",
+             len(new), drops, dropped_old, len(store.queue))
+
+    n = args.max_posts if args.max_posts is not None else int(ch.get("posts_per_run", 60))
+    posted = 0
     try:
-        for job in jobs[:max_msgs]:
-            text, buttons = format_job(job, clf.labels)
-            tg.send(text, buttons)
-            if not args.dry_run:
-                seen.add(job)
-        if overflow:
-            path = ROOT / "data" / f"jobs_{today}.csv"
-            write_csv(jobs, clf.labels, path)
-            tg.send_file(path, f"📋 لیست کامل فرصت‌های {today} ({len(jobs)} مورد)")
-            if not args.dry_run:
-                for job in jobs[max_msgs:]:
-                    seen.add(job)
+        if not can_post:
+            log.warning("No channel set yet (channel.id in config.yaml) — jobs are kept in the queue")
+        else:
+            batch = pick_batch(store.queue, n, list(fields.keys()),
+                               [c.lower() for c in cfg.get("priority_countries", [])])
+            picked = {id(q) for q in batch}
+            for q in batch:
+                job = Job(**{k: q.get(k, "") if k not in ("is_remote", "junior") else bool(q.get(k))
+                             for k in Job.__dataclass_fields__})
+                text, buttons = format_post(job, fields)
+                res = tg.send(text, buttons)
+                if res and res.get("ok"):
+                    posted += 1
+                    store.mark_posted(job, today)
+                else:  # keep it for the next run
+                    picked.discard(id(q))
+            store.queue = [q for q in store.queue if id(q) not in picked]
     finally:
         if not args.dry_run:
-            seen.save()
-    log.info("done in %.0fs", time.time() - t0)
+            store.save()
+    log.info("posted %d | queue left %d | done in %.0fs", posted, len(store.queue), time.time() - t0)
     return 0
 
 
