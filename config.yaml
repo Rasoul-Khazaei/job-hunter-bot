@@ -37,7 +37,7 @@ sites:
     workers: 3               # countries searched in parallel
     delay_seconds: 1.0
   linkedin:
-    enabled: true
+    enabled: false           # LinkedIn is not used for the channel
     results_per_query: 50
     delay_seconds: 15
     max_blocks: 2            # stop LinkedIn for the day after this many rate-limit blocks
@@ -46,7 +46,7 @@ sites:
 
 # LinkedIn job-alert e-mails in Gmail (needs GMAIL_ADDRESS + GMAIL_APP_PASSWORD secrets)
 mail:
-  enabled: true
+  enabled: false             # LinkedIn alert e-mails are not used for the channel
   lookback_days: 2
   senders: [jobalerts-noreply@linkedin.com, jobs-noreply@linkedin.com, jobs-listings@linkedin.com]
 
