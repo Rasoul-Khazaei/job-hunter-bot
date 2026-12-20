@@ -50,6 +50,13 @@ sites:
     fetch_description: false # true = posting-language check for LinkedIn too, but many more requests
     locations: ["European Union", "United Kingdom", "Switzerland"]
 
+# LinkedIn job-alert e-mails in your Gmail (needs GMAIL_ADDRESS + GMAIL_APP_PASSWORD secrets)
+mail:
+  enabled: true
+  lookback_days: 2          # read alert e-mails from the last N days (already-sent jobs are skipped)
+  apply_filters: true       # false = send every job from your alerts, even outside the 5 fields
+  senders: [jobalerts-noreply@linkedin.com, jobs-noreply@linkedin.com, jobs-listings@linkedin.com]
+
 # Indeed has one site per country
 indeed_countries:
   - italy
@@ -120,7 +127,8 @@ categories:
   civil:
     label: "🏗 مهندسی عمران"
     title_keywords: [civil, "structural engineer", "site engineer", construction, bauingenieur, bauleit, edil,
-                     cantiere, "génie civil", "genie civil", geotechn, "ufficio tecnico", "technical office"]
+                     cantiere, cantier, "génie civil", "genie civil", geotechn, "ufficio tecnico", "technical office",
+                     infrastruttur, "opere civili", "lavori pubblici", "direzione lavori", "direttore lavori"]
 
 # Titles containing any of these whole words are skipped
 exclude_title_keywords: [senior, sr, "sr.", lead, principal, head, director, chief, vp, "vice president", partner,

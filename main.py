@@ -266,7 +266,7 @@ def row_to_job(row: dict, site: str, country_hint: str) -> Job | None:
         url_direct=clean(row.get("job_url_direct")),
         date_posted=posted[:10],
         is_remote=remote,
-        salary=salary_text(row),
+        salary=salary_text(row) or clean(row.get("salary_text")),
         description=clean(row.get("description")),
     )
 
@@ -421,6 +421,104 @@ class Scraper:
             self.linkedin_blocked = True
 
 
+
+# ------------------------------------------------------------------ e-mail (LinkedIn job alerts)
+LI_VIEW_RE = re.compile(r"View job:\s*(https?://\S*linkedin\.com/\S*?/jobs/view/(\d+)\S*)", re.I)
+MAIL_NOISE_RE = re.compile(
+    r"actively hiring|actively recruiting|apply with|easy apply|early applicant|alum|connection|promoted|"
+    r"applicants|is hiring|you may be a fit|based on your alert|new jobs from|jobs similar to|top choice|"
+    r"see all jobs|view all jobs|recommendations based|expand your search|^hi \w+,?$|^jobs$|^\W*$",
+    re.I,
+)
+SALARY_RE = re.compile(r"[€$£]\s?\d|\d\s?[kK]?\s?[€$£]|/year|/yr|/month|/hour", re.I)
+
+
+def parse_linkedin_email(text: str, received: str = "") -> list[dict]:
+    """Extract jobs from a LinkedIn alert e-mail (plain-text part).
+
+    Each job looks like:  Title / Company / Location / [extra lines] / View job: <url>
+    """
+    rows, buf = [], []
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = LI_VIEW_RE.search(line)
+        if m:
+            job_id = m.group(2)
+            salary = ""
+            clean_lines = []
+            for b in buf:
+                if SALARY_RE.search(b) and len(b) < 40:
+                    salary = salary or b
+                elif not MAIL_NOISE_RE.search(b):
+                    clean_lines.append(b)
+            if len(clean_lines) >= 2:
+                last = clean_lines[-3:] if len(clean_lines) >= 3 else clean_lines + [""]
+                title, company, location = last[0], last[1], last[2]
+                rows.append({
+                    "id": f"li-{job_id}",
+                    "title": html.unescape(title),
+                    "company": html.unescape(company),
+                    "location": html.unescape(location),
+                    "job_url": f"https://www.linkedin.com/jobs/view/{job_id}/",
+                    "date_posted": received,
+                    "salary_text": salary,
+                })
+            buf = []
+            continue
+        if "http" in line or line.startswith("---") or "<" in line:
+            buf = []  # a link / separator / html line ends the previous block
+            continue
+        if line:
+            buf.append(line)
+    return rows
+
+
+def fetch_mail_rows(cfg: dict) -> tuple[list[tuple[dict, str, str]], str]:
+    """Read recent LinkedIn alert e-mails over IMAP. Returns (rows, error)."""
+    import email
+    import imaplib
+    from email.utils import parsedate_to_datetime
+
+    mcfg = cfg.get("mail") or {}
+    user = os.environ.get("GMAIL_ADDRESS", "").strip()
+    pwd = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
+    if not mcfg.get("enabled", True):
+        return [], ""
+    if not user or not pwd:
+        return [], "no_credentials"
+    senders = mcfg.get("senders") or ["jobalerts-noreply@linkedin.com", "jobs-noreply@linkedin.com"]
+    days = int(mcfg.get("lookback_days", 2))
+    query = "(" + " OR ".join(f"from:{s}" for s in senders) + f") newer_than:{days}d"
+    rows: list[tuple[dict, str, str]] = []
+    try:
+        imap = imaplib.IMAP4_SSL(mcfg.get("imap_host", "imap.gmail.com"), timeout=60)
+        imap.login(user, pwd)
+        imap.select(mcfg.get("folder", "INBOX"), readonly=True)
+        typ, data = imap.search(None, "X-GM-RAW", f'"{query}"')
+        ids = data[0].split() if typ == "OK" and data and data[0] else []
+        log.info("mail: %d alert e-mails in the last %d days", len(ids), days)
+        for mid in ids[-int(mcfg.get("max_emails", 80)):]:
+            typ, msg_data = imap.fetch(mid, "(BODY.PEEK[])")
+            if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                continue
+            msg = email.message_from_bytes(msg_data[0][1])
+            try:
+                received = parsedate_to_datetime(msg.get("Date")).date().isoformat()
+            except Exception:
+                received = ""
+            text = ""
+            for part in msg.walk():
+                if part.get_content_type() == "text/plain":
+                    payload = part.get_payload(decode=True) or b""
+                    text += payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+            for r in parse_linkedin_email(text, received):
+                rows.append((r, "linkedin_mail", ""))
+        imap.logout()
+    except Exception as e:  # wrong password, IMAP off, network…
+        return rows, f"{type(e).__name__}: {e}"
+    return rows, ""
+
+
 # ------------------------------------------------------------------ seen store
 class SeenStore:
     def __init__(self, path: Path, keep_days: int):
@@ -503,7 +601,7 @@ class Telegram:
 
 # ------------------------------------------------------------------ formatting
 KIND_FA = {"internship": ("🎓", "کارآموزی"), "phd": ("📚", "PhD"), "job": ("💼", "کار")}
-SITE_FA = {"indeed": "Indeed", "linkedin": "LinkedIn"}
+SITE_FA = {"indeed": "Indeed", "linkedin": "LinkedIn", "linkedin_mail": "LinkedIn (ایمیل)"}
 LINE = "━━━━━━━━━━━━━━━"
 
 
@@ -533,12 +631,14 @@ def format_job(job: Job, labels: dict[str, str]) -> tuple[str, list[tuple[str, s
     ]
     if job.is_remote:
         lines.append("🏠 <b>دورکاری:</b> بله")
-    lines.append(f"🗣 <b>زبان آگهی:</b> {LANG_FA.get(job.lang, job.lang)}")
+    if job.lang != "unknown":
+        lines.append(f"🗣 <b>زبان آگهی:</b> {LANG_FA.get(job.lang, job.lang)}")
     if job.req_langs:
         lines.append(f"⚠️ <b>زبان لازم (احتمالی):</b> {'، '.join(job.req_langs)}")
     if job.salary:
         lines.append(f"💶 <b>حقوق:</b> {e(job.salary)}")
-    lines.append(f"📅 <b>تاریخ انتشار:</b> {e(job.date_posted) or '—'}")
+    date_label = "تاریخ ایمیل" if job.site == "linkedin_mail" else "تاریخ انتشار"
+    lines.append(f"📅 <b>{date_label}:</b> {e(job.date_posted) or '—'}")
     lines.append(f"🔎 <b>منبع:</b> {SITE_FA.get(job.site, job.site)}")
     apply_url = job.url_direct if job.url_direct.startswith("http") else job.url
     lines.append(f'🔗 <b>لینک اپلای:</b> <a href="{html.escape(apply_url, quote=True)}">باز کردن</a>')
@@ -549,8 +649,9 @@ def format_job(job: Job, labels: dict[str, str]) -> tuple[str, list[tuple[str, s
     return "\n".join(lines), buttons
 
 
-def format_summary(jobs: list[Job], labels: dict[str, str], today: str, notes: list[str]) -> str:
-    lines = ["📬 <b>گزارش روزانه فرصت‌های شغلی</b>", f"📅 {today}", LINE]
+def format_summary(jobs: list[Job], labels: dict[str, str], today: str, notes: list[str],
+                   title: str = "📬 <b>گزارش روزانه فرصت‌های شغلی</b>") -> str:
+    lines = [title, f"📅 {today}", LINE]
     if not jobs:
         lines.append("امروز فرصت جدیدی پیدا نشد. 🙂")
     else:
@@ -565,9 +666,10 @@ def format_summary(jobs: list[Job], labels: dict[str, str], today: str, notes: l
         by_country: dict[str, int] = {}
         for j in jobs:
             by_country[j.country or "?"] = by_country.get(j.country or "?", 0) + 1
-        top = sorted(by_country.items(), key=lambda kv: -kv[1])
-        lines.append("")
-        lines.append("🗺 " + " · ".join(f"{COUNTRIES[c][1] if c in COUNTRIES else '🌐'} {n}" for c, n in top))
+        top = [(c, n) for c, n in sorted(by_country.items(), key=lambda kv: -kv[1]) if c in COUNTRIES]
+        if top:
+            lines.append("")
+            lines.append("🗺 " + " · ".join(f"{COUNTRIES[c][1]} {n}" for c, n in top))
     if notes:
         lines.append(LINE)
         lines.extend(notes)
@@ -610,6 +712,7 @@ def main() -> int:
     ap.add_argument("--countries", help="comma list to override indeed_countries (for testing)")
     ap.add_argument("--sites", default="indeed,linkedin", help="comma list: indeed,linkedin")
     ap.add_argument("--hours", type=int, help="override hours_old")
+    ap.add_argument("--mail-only", action="store_true", help="only read LinkedIn alert e-mails (quick run)")
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
@@ -634,16 +737,22 @@ def main() -> int:
 
     t0 = time.time()
     scraper = Scraper(cfg, hours, proxies)
-    scraper.run(sites, countries)
-    log.info("raw rows: %d (calls indeed=%d linkedin=%d, errors %s) in %.0fs",
-             len(scraper.rows), scraper.calls["indeed"], scraper.calls["linkedin"], scraper.errors, time.time() - t0)
+    if not args.mail_only:
+        scraper.run(sites, countries)
+        log.info("raw rows: %d (calls indeed=%d linkedin=%d, errors %s) in %.0fs",
+                 len(scraper.rows), scraper.calls["indeed"], scraper.calls["linkedin"], scraper.errors,
+                 time.time() - t0)
+    mail_rows, mail_err = fetch_mail_rows(cfg)
+    if mail_err:
+        log.warning("mail: %s", mail_err[:200])
+    log.info("mail: %d jobs found in alert e-mails", len(mail_rows))
 
     clf = Classifier(cfg)
     seen = SeenStore(SEEN_PATH, int(cfg.get("seen_keep_days", 60)))
     drops: dict[str, int] = {}
     kept: list[Job] = []
     batch_keys: set[str] = set()
-    for row, site, hint in scraper.snapshot():
+    for row, site, hint in mail_rows + scraper.snapshot():  # e-mail first: it carries the cleanest links
         job = row_to_job(row, site, hint)
         if job is None:
             drops["broken"] = drops.get("broken", 0) + 1
@@ -653,6 +762,10 @@ def main() -> int:
             continue
         batch_keys.update((job.id, job.tc_key))
         reason = clf.classify(job, clean(row.get("job_type")))
+        if reason in ("no_category", "posting_language") and site == "linkedin_mail" \
+                and not (cfg.get("mail") or {}).get("apply_filters", True):
+            reason = None  # your own LinkedIn alerts: keep everything if filters are switched off
+            job.category = job.category or "mail"
         if reason is None and seen.has(job):
             reason = "already_sent"
         if reason:
@@ -666,6 +779,8 @@ def main() -> int:
     max_msgs = int(cfg.get("max_messages", 40))
 
     notes = []
+    if mail_err and mail_err != "no_credentials":
+        notes.append("⚠️ ایمیل‌ها خونده نشد (رمز Gmail یا دسترسی رو چک کن).")
     if scraper.linkedin_blocked:
         notes.append("⚠️ لینکدین امروز محدودیت گذاشت؛ ممکنه بخشی از آگهی‌هاش نیومده باشه.")
     if scraper.calls["indeed"] and scraper.errors["indeed"] >= scraper.calls["indeed"]:
@@ -674,7 +789,10 @@ def main() -> int:
     if overflow:
         notes.append(f"📎 {max_msgs} مورد اول همین پایینه؛ لیست کامل هر {len(jobs)} مورد تو فایل CSV پیوست.")
 
-    if jobs or cfg.get("send_empty_report", True) or notes:
+    if args.mail_only:
+        if jobs or notes:  # quick e-mail checks stay silent when there's nothing new
+            tg.send(format_summary(jobs, clf.labels, today, notes, title="📧 <b>آگهی‌های جدید از ایمیل‌های لینکدین</b>"))
+    elif jobs or cfg.get("send_empty_report", True) or notes:
         tg.send(format_summary(jobs, clf.labels, today, notes))
 
     try:

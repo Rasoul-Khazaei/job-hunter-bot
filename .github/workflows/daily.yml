@@ -33,6 +33,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           JOBSPY_PROXIES: ${{ secrets.JOBSPY_PROXIES }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
         run: python main.py
 
       - name: Remember sent jobs
@@ -41,4 +43,4 @@ jobs:
           git config user.name "job-hunter-bot"
           git config user.email "job-hunter-bot@users.noreply.github.com"
           git add data/seen.json
-          git diff --cached --quiet || (git commit -m "seen jobs $(date -u +%F)" && git push)
+          git diff --cached --quiet || (git commit -m "seen jobs $(date -u +%F)" && git pull --rebase && git push)
