@@ -22,6 +22,11 @@ schedule:
   late_tolerance_hours: 4
 posted_keep_days: 60         # remember posted jobs this long so they never repeat
 
+# Max posts per day for these fields (fields not listed = no limit)
+daily_limits:
+  hse: 1
+  sustainability: 1
+
 # ---------------------------------------------------------------- search
 hours_old: 12                # only jobs posted in the last N hours (slots are at most 9 hours apart)
 max_search_minutes: 14       # hard limit for the whole search

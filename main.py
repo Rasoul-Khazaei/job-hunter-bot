@@ -755,9 +755,6 @@ def format_intro(cfg: dict) -> str:
     lines = [
         f"👷 <b>{e(ch.get('name', 'Engineering Jobs')).upper()}</b>",
         "",
-        "Fresh <b>engineering jobs, internships and PhD positions</b> in Italy 🇮🇹 and across Europe 🇪🇺 "
-        "— posted every day at 00:00, 06:00, 15:00 and 21:00 (Italy time).",
-        "",
         "Made for engineering students and graduates: Bachelor's, Master's and PhD.",
         "",
         "📂 <b>Fields we cover</b>",
@@ -966,6 +963,10 @@ def main() -> int:
         res = tg.send(format_intro(cfg))
         if res and res.get("ok"):
             tg.pin(res["result"]["message_id"])
+            if not args.dry_run:
+                state = _load_json(STATE_PATH, {})
+                state["intro_id"] = res["result"]["message_id"]
+                STATE_PATH.write_text(json.dumps(state, indent=1), encoding="utf-8")
             log.info("intro posted and pinned")
         return 0
 
@@ -1021,6 +1022,13 @@ def main() -> int:
         else:
             groups = group_batch(store.queue, n, field_order(cfg),
                                  [c.lower() for c in cfg.get("priority_countries", [])])
+            limits = cfg.get("daily_limits") or {}
+            state = _load_json(STATE_PATH, {})
+            counts = (state.get("daily_counts") or {}).get(today, {})
+            if limits:  # e.g. only 1 HSE post a day; the rest wait in the queue (and expire)
+                groups = [(f, jobs[: max(0, int(limits[f]) - counts.get(f, 0))] if f in limits else jobs)
+                          for f, jobs in groups]
+                groups = [(f, jobs) for f, jobs in groups if jobs]
             picked = {id(q) for _, jobs in groups for q in jobs}
             links: dict[str, int] = {}
             for f, jobs in groups:
@@ -1035,6 +1043,7 @@ def main() -> int:
                     if res and res.get("ok"):
                         posted += 1
                         store.mark_posted(job, today)
+                        counts[f] = counts.get(f, 0) + 1
                     else:  # keep it for the next run
                         picked.discard(id(q))
             if groups:
@@ -1043,6 +1052,7 @@ def main() -> int:
                 res = tg.send(format_index(cfg, groups, links, when, next_slot_label(cfg, tz)))
                 if res and res.get("ok") and not args.dry_run:
                     state = _load_json(STATE_PATH, {})
+                    state["daily_counts"] = {today: counts}
                     tg.unpin(state.get("last_index_id"))
                     tg.pin(res["result"]["message_id"])
                     state["last_index_id"] = res["result"]["message_id"]
