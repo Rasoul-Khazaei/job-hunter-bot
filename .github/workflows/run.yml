@@ -2,10 +2,10 @@ name: Engineering Jobs (00:00 · 06:00 · 15:00 · 21:00 Italy)
 
 on:
   schedule:
-    # Fires ~15 min before each slot. Both winter (UTC+1) and summer (UTC+2) times are listed;
-    # main.py only works when an Italy-time slot is actually due, so the extra triggers exit in seconds.
-    - cron: "45 21,22,3,4,12,13,18,19 * * *"
-  workflow_dispatch: {}      # "Run workflow" button = run right now
+    # GitHub often skips or delays scheduled runs, so we check every 15 minutes.
+    # slot_due.py decides in a second whether a posting time (Italy time) is due; otherwise the run stops.
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}      # "Run workflow" button = search and post right now
 
 permissions:
   contents: write            # saves data/queue.json, data/posted.json, data/state.json
@@ -21,24 +21,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Is a posting time due?
+        id: gate
+        run: python3 slot_due.py
+
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.due == 'true' || github.event_name == 'workflow_dispatch'
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install
+        if: steps.gate.outputs.due == 'true' || github.event_name == 'workflow_dispatch'
         run: pip install -r requirements.txt
 
       - name: Search and post
+        if: steps.gate.outputs.due == 'true' || github.event_name == 'workflow_dispatch'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
-          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
-          JOBSPY_PROXIES: ${{ secrets.JOBSPY_PROXIES }}
         run: python main.py run ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
 
       - name: Save queue
-        if: always()
+        if: always() && (steps.gate.outputs.due == 'true' || github.event_name == 'workflow_dispatch')
         run: |
           git config user.name "engineering-jobs-bot"
           git config user.email "engineering-jobs-bot@users.noreply.github.com"
