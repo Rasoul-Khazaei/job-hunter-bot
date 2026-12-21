@@ -795,6 +795,7 @@ KIND = {"internship": ("🎓", "Internship", "Internship"), "phd": ("📚", "PhD
 SITE_NAME = {"indeed": "Indeed", "linkedin": "LinkedIn", "linkedin_mail": "LinkedIn"}
 DIVIDER = "━━━━━━━━━━━━━━━"
 GENERAL_INFO = {"label": "General Jobs", "emoji": "🧰", "hashtag": "GeneralJobs"}
+CHANNEL_USERNAME = ""  # set from config.yaml (channel.username) in main()/load_config()
 
 
 def e(s: str) -> str:
@@ -848,7 +849,11 @@ def format_post(job: Job, fields: dict) -> tuple[str, list[tuple[str, str]]]:
         tags.append(f"#{COUNTRIES[job.country][2]}")
     if job.kind in ("internship", "phd"):
         tags.append(f"#{KIND[job.kind][2]}")
-    blocks.append(" ".join(tags) + "\n" + DIVIDER)
+    footer = " ".join(tags) + "\n" + DIVIDER
+    username = (CHANNEL_USERNAME or "").lstrip("@")
+    if username:
+        footer += f"\n📢 Join us: @{username}"
+    blocks.append(footer)
 
     buttons = [("✅ Apply now", apply_url)]
     if apply_url != job.url and job.url.startswith("http"):
@@ -1045,8 +1050,11 @@ def mark_slot_done(slot_id: str):
 
 # ------------------------------------------------------------------ main
 def load_config() -> dict:
+    global CHANNEL_USERNAME
     with open(CONFIG_PATH, encoding="utf-8") as fh:
-        return yaml.safe_load(fh)
+        cfg = yaml.safe_load(fh)
+    CHANNEL_USERNAME = str((cfg.get("channel") or {}).get("username") or "")
+    return cfg
 
 
 def main() -> int:
