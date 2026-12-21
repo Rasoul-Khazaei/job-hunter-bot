@@ -141,7 +141,8 @@ fields:
     emoji: "🌍"
     hashtag: Environmental
     title_keywords: [environment, environnement, umwelt, ambient, milieu, ecolog, wastewater, "waste management",
-                     "water treatment", "water engineer", "water resources", hydraulic, idraulic, hydrolog,
+                     "water treatment", "water engineer", "water resources", hydraulic, "ingegnere idraulico",
+                     "ingegneria idraulica", hydrolog,
                      hydrogeolog, idrogeolog, groundwater, remediation, contaminat, bonific, grundwasser, altlast,
                      "air quality", permitting, geoenviron, geo-environ]
   biomedical:
@@ -275,4 +276,5 @@ exclude_title_keywords: [director, "head of", vp, "vice president", chief, ceo, 
                          cassiere, "customer service", receptionist, nurse, infermiere, infermiera,
                          "business developer", "business development", attendant, "cabin crew", pharmacist,
                          farmacista, lawyer, avvocato, litigation, paralegal, worker, workers, laborer, labourer,
-                         manovale, muratore, carpenter, carpentiere, plumber]
+                         manovale, muratore, carpenter, carpentiere, plumber, "critical environment",
+                         "idraulico autonomo"]
