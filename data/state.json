@@ -2,14 +2,30 @@
  "done_slots": [
   "2026-12-20T21:00",
   "2026-12-20T22:09-manual",
-  "2026-12-21T00:00"
+  "2026-12-21T00:00",
+  "2026-12-21T10:02-manual"
  ],
  "intro_id": 304,
- "last_index_id": 561,
+ "last_index_id": 658,
  "daily_counts": {
   "2026-12-21": {
    "hse": 1,
-   "sustainability": 1
+   "sustainability": 1,
+   "civil": 2,
+   "environmental": 2,
+   "mechanical": 5,
+   "automotive": 1,
+   "aerospace": 1,
+   "energy": 7,
+   "electronics": 5,
+   "software": 10,
+   "data": 8,
+   "chemical": 2,
+   "industrial": 21,
+   "math_physics": 1,
+   "architecture": 3,
+   "research": 4,
+   "general": 8
   }
  }
 }
