@@ -842,6 +842,7 @@ def format_post(job: Job, fields: dict) -> tuple[str, list[tuple[str, str]]]:
         blocks.append("\n".join(facts))
     blocks.append(f'🔗 <a href="{html.escape(apply_url, quote=True)}"><b>APPLY HERE</b></a>')
 
+    blocks.append("🤝 <i>Not for you? Share it with a friend who needs it!</i>")
     tags = [f"#{f.get('hashtag', job.category)}"]
     if job.country in COUNTRIES:
         tags.append(f"#{COUNTRIES[job.country][2]}")
@@ -853,6 +854,25 @@ def format_post(job: Job, fields: dict) -> tuple[str, list[tuple[str, str]]]:
     if apply_url != job.url and job.url.startswith("http"):
         buttons.append(("🔎 View on Indeed", job.url))
     return "\n\n".join(blocks), buttons
+
+
+def post_job(tg: "Telegram", cfg: dict, job: Job, fields: dict) -> dict | None:
+    """Send one job post, then add a 'Share' button that opens Telegram's share sheet for this post."""
+    from urllib.parse import quote
+
+    text, buttons = format_post(job, fields)
+    res = tg.send(text, buttons)
+    if res and res.get("ok") and not tg.dry_run:
+        mid = res["result"]["message_id"]
+        share = ("https://t.me/share/url?url=" + quote(message_link(cfg, mid), safe="")
+                 + "&text=" + quote(f"{job.title} — {job.company}", safe=""))
+        rows = [[{"text": t, "url": u} for t, u in buttons[:1]],
+                [{"text": "📤 Share with a friend", "url": share}]]
+        if len(buttons) > 1:
+            rows[0].append({"text": buttons[1][0], "url": buttons[1][1]})
+        tg._call("editMessageReplyMarkup", {"chat_id": tg.chat_id, "message_id": mid,
+                                            "reply_markup": {"inline_keyboard": rows}})
+    return res
 
 
 def format_intro(cfg: dict) -> str:
@@ -1151,8 +1171,7 @@ def main() -> int:
                 for q in jobs:
                     job = Job(**{k: q.get(k, "") if k not in ("is_remote", "junior") else bool(q.get(k))
                                  for k in Job.__dataclass_fields__})
-                    text, buttons = format_post(job, fields)
-                    res = tg.send(text, buttons)
+                    res = post_job(tg, cfg, job, fields)
                     if res and res.get("ok"):
                         posted += 1
                         store.mark_posted(job, today)

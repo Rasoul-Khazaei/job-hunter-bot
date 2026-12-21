@@ -1,10 +1,9 @@
 name: Engineering Jobs (00:00 · 06:00 · 15:00 · 21:00 Italy)
 
 on:
-  schedule:
-    # GitHub often skips or delays scheduled runs, so we check every 15 minutes.
-    # slot_due.py decides in a second whether a posting time (Italy time) is due; otherwise the run stops.
-    - cron: "*/15 * * * *"
+  # Automatic posting is OFF (Rasoul posts on request). To turn it back on, restore:
+  # schedule:
+  #   - cron: "*/15 * * * *"
   workflow_dispatch: {}      # "Run workflow" button = search and post right now
 
 permissions:
